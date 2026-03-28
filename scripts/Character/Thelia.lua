@@ -317,20 +317,25 @@ function Thelia:destroyRandomGems_(board, count)
         local gem = board:getGem(pos.r, pos.c)
         if gem then
             gem.markedForRemoval = true
-            gem.clearMethod = GemTypes.CLEAR_INDIRECT
+            gem.clearMethod = GemTypes.CLEAR_ULTIMATE
         end
     end
 
     return toDestroy
 end
 
---- 回合结束钩子：通过 BuffSystem 衰减纳米机械
+--- 回合开始钩子（buff tick/衰减 由 TurnManager 统一调度 BuffSystem，此处不重复调用）
+---@param combatState table CombatState
+function Thelia:onTurnStart(combatState)
+    -- BuffSystem:onTurnStart 已由 TurnManager 调用，勿重复
+    print("[Thelia] onTurnStart")
+end
+
+--- 回合结束钩子（buff 衰减由 TurnManager 统一调度 BuffSystem，此处不重复调用）
 ---@param combatState table CombatState
 function Thelia:onTurnEnd(combatState)
-    if self.buffSystem_ then
-        self.buffSystem_:onTurnEnd("player")
-    end
-    print("[Thelia] onTurnEnd: buff decay applied")
+    -- BuffSystem:onTurnEnd 已由 TurnManager 调用，勿重复
+    print("[Thelia] onTurnEnd")
 end
 
 --- combo 结束钩子：判定大绝充能

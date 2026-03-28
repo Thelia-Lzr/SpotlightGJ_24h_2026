@@ -11,6 +11,11 @@ local EventBus = require("Core.EventBus")
 
 local BoardAnimator = {}
 
+-- 布局常量缓存（与 BoardView 同步）
+local CELL_TOTAL_  = Config.UI.GEM_SIZE + Config.UI.GEM_GAP   -- 71
+local GEM_DISPLAY_ = Config.UI.GEM_SIZE - Config.UI.GEM_INSET * 2  -- 60
+local BOARD_PAD_   = Config.UI.BOARD_PADDING  -- 73
+
 -- 音频节点（延迟初始化）
 ---@type Node|nil
 local audioNode_ = nil
@@ -265,10 +270,47 @@ function BoardAnimator.playRemove(data)
         end
     end
 
+    local GemTypes = require("Data.GemTypes")
+    local particleLayer = boardView_.getParticleLayer()
+
     for gemId, info in pairs(data.matchedGems) do
         local w = boardView_.getGemWidget(gemId)
         if w then
             totalAnims = totalAnims + 1
+
+            -- 大绝消除：在宝石底部闪一个蓝色方块
+            if info.clearMethod == GemTypes.CLEAR_ULTIMATE and particleLayer then
+                local cx = BOARD_PAD_ + (info.col - 1) * CELL_TOTAL_ + Config.UI.GEM_INSET
+                local cy = BOARD_PAD_ + (info.row - 1) * CELL_TOTAL_ + Config.UI.GEM_INSET
+                local flashSize = GEM_DISPLAY_
+                local flash = UI.Panel {
+                    id = "fx_ult_" .. gemId,
+                    position = "absolute",
+                    left = cx, top = cy,
+                    width = flashSize, height = flashSize,
+                    backgroundColor = { 60, 140, 255, 160 },
+                    borderRadius = 4,
+                    pointerEvents = "none",
+                    opacity = 0,
+                    zIndex = -1,
+                }
+                particleLayer:AddChild(flash)
+                flash:Animate({
+                    keyframes = {
+                        [0]   = { opacity = 0, scale = 0.5 },
+                        [0.25] = { opacity = 1, scale = 1.1 },
+                        [0.5] = { opacity = 0.7, scale = 1 },
+                        [1]   = { opacity = 0, scale = 0.8 },
+                    },
+                    duration = Config.ANIM.REMOVE_HIGHLIGHT + Config.ANIM.REMOVE_SCALE + 0.1,
+                    easing = "easeOutQuad",
+                    fillMode = "forwards",
+                    onComplete = function()
+                        flash:Destroy()
+                    end,
+                })
+            end
+
             -- 高亮闪烁 → 缩放消失
             w:Animate({
                 keyframes = {
@@ -295,11 +337,6 @@ end
 -- ============================================================================
 -- 特殊宝石触发动画
 -- ============================================================================
-
--- 布局常量缓存（与 BoardView 同步）
-local CELL_TOTAL_  = Config.UI.GEM_SIZE + Config.UI.GEM_GAP   -- 71
-local GEM_DISPLAY_ = Config.UI.GEM_SIZE - Config.UI.GEM_INSET * 2  -- 60
-local BOARD_PAD_   = Config.UI.BOARD_PADDING  -- 73
 
 --- 播放特殊宝石触发动画（含条纹激光/炸弹爆炸/彩虹闪光）
 ---@param data table { triggeredSpecials, onComplete }

@@ -19,6 +19,7 @@ local PARTICLE_RULES = {
     [GemTypes.CLEAR_MATCH5]      = { count = { 7, 8 },  size = { 10, 12 } },
     [GemTypes.CLEAR_INDIRECT]    = { count = { 2, 2 },  size = { 5, 6 }   },
     [GemTypes.CLEAR_SKILL_FULL]  = { count = { 3, 4 },  size = { 6, 8 }   },  -- 战技引爆（会心≥50 ×1.0）
+    [GemTypes.CLEAR_ULTIMATE]    = { count = { 2, 2 },  size = { 5, 6 }   },  -- 大绝破坏（同间接 ×0.6）
 }
 
 -- clearMethod → matchLength 映射（用于查 Config 倍率表）
@@ -28,6 +29,7 @@ local CLEAR_TO_LENGTH = {
     [GemTypes.CLEAR_MATCH5]      = 5,
     [GemTypes.CLEAR_INDIRECT]    = nil,  -- 间接消除用固定倍率 ×0.6
     [GemTypes.CLEAR_SKILL_FULL]  = 3,    -- 战技引爆（会心≥50）→ ×1.0（同 match3）
+    [GemTypes.CLEAR_ULTIMATE]    = nil,  -- 大绝破坏用固定倍率 ×0.6（同间接消除）
 }
 
 -- 宝石类型对应颜色 {r, g, b}

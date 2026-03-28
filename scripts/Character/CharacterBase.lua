@@ -98,7 +98,13 @@ function CharacterBase:useUltimate(combatState, board)
     return false
 end
 
---- 4. 回合结束钩子（buff 衰减等）
+--- 4. 回合开始钩子（tick 类 buff 伤害等）
+--- @param combatState table CombatState 实例
+function CharacterBase:onTurnStart(combatState)
+    -- 子类实现
+end
+
+--- 4b. 回合结束钩子（buff 衰减等）
 --- @param combatState table CombatState 实例
 function CharacterBase:onTurnEnd(combatState)
     -- 子类实现

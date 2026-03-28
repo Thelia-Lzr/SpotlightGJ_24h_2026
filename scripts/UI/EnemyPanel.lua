@@ -34,6 +34,14 @@ local nameLabel_ = nil
 ---@type table[]
 local skillWidgets_ = {}
 
+-- Buff 显示 UI 引用
+---@type table|nil
+local buffSection_ = nil
+---@type table<string, table> buffId → { wrapper, container, stacksLabel }
+local buffWidgets_ = {}
+---@type table<string, boolean>
+local visibleBuffs_ = {}
+
 -- 缓存
 local enemyConfig_ = nil
 local maxHp_ = 60
@@ -41,6 +49,34 @@ local currentPortraitStage_ = 1
 
 -- 技能充能状态（运行时数据）
 local skillCharges_ = {}
+
+-- ============================================================================
+-- Buff 显示配置
+-- ============================================================================
+
+local BUFF_DISPLAY = {
+    rock_body = {
+        icon        = "🪨",
+        name        = "岩石护体",
+        desc        = "每有1颗石块障碍，受到伤害-1(最多-3)",
+        tipColor    = { 180, 160, 120, 230 },
+        color       = { 180, 160, 120, 255 },
+        bgColor     = { 100, 80, 50, 60 },
+        borderColor = { 150, 130, 90, 120 },
+        positive    = true,
+    },
+}
+
+local BUFF_DISPLAY_DEFAULT = {
+    icon        = "◆",
+    name        = "未知",
+    desc        = "",
+    tipColor    = { 200, 200, 200, 230 },
+    color       = { 200, 200, 200, 255 },
+    bgColor     = { 80, 80, 80, 60 },
+    borderColor = { 120, 120, 120, 120 },
+    positive    = true,
+}
 
 -- ============================================================================
 -- 内部工具
@@ -158,21 +194,33 @@ function EnemyPanel.create(enemyData, combatState)
                 },
             }
 
-            -- 用 SkillTooltip 包裹（多行结构化提示）
+            -- 用 SkillTooltip 包裹（多行结构化提示 + 富文本详情）
             local tipTitle = skill.name or "???"
             local tipDesc  = skill.desc or ""
-            local detParts = { string.format("充能: %d", math.floor(skill.maxCharge)) }
+            local detParts = { string.format("充能: %d回合", math.floor(skill.maxCharge)) }
+
+            -- 富文本详情
+            local richDesc = {}
             if skill.damage and skill.damage > 0 then
-                detParts[#detParts + 1] = string.format("伤害: %d", math.floor(skill.damage))
+                richDesc[#richDesc + 1] = {
+                    text = string.format("造成 %d 点伤害", math.floor(skill.damage)),
+                    color = { 255, 100, 100, 230 },
+                }
+            elseif skill.damage == 0 then
+                richDesc[#richDesc + 1] = {
+                    text = "不造成伤害",
+                    color = { 160, 170, 190, 180 },
+                }
             end
 
             local wrapped = SkillTooltip {
                 id = "enemySkillTooltip_" .. i,
                 title = tipTitle,
                 desc = tipDesc,
+                richDesc = (#richDesc > 0) and richDesc or nil,
                 details = table.concat(detParts, " | "),
                 delay = 0.2,
-                maxWidth = 180,
+                maxWidth = 220,
                 children = { skillWidget },
             }
 
@@ -292,7 +340,19 @@ function EnemyPanel.create(enemyData, combatState)
                 },
             },
 
-            -- 敌人立绘（原比例显示，不挤压）
+            -- Buff 显示区（初始隐藏，动态添加 buff widget）
+            UI.Panel {
+                id = "enemyBuffSection",
+                width = "90%",
+                flexDirection = "row",
+                flexWrap = "wrap",
+                justifyContent = "center",
+                alignItems = "center",
+                gap = 4,
+                visible = false,
+            },
+
+            -- 敌人立绘（cover 模式填满容器，避免 contain 平铺伪影）
             UI.Panel {
                 id = "enemyPortraitContainer",
                 flex = 1,
@@ -306,7 +366,7 @@ function EnemyPanel.create(enemyData, combatState)
                         width = "100%",
                         height = "100%",
                         backgroundImage = enemyData.portraits and enemyData.portraits[currentPortraitStage_] or "",
-                        backgroundFit = "contain",
+                        backgroundFit = "cover",
                     },
                 },
             },
@@ -333,6 +393,7 @@ function EnemyPanel.create(enemyData, combatState)
     portrait_    = root_:FindById("enemyPortrait")
     atkLabel_    = root_:FindById("enemyAtkLabel")
     nameLabel_   = root_:FindById("enemyName")
+    buffSection_ = root_:FindById("enemyBuffSection")
 
     -- 缓存技能充能 label 引用
     for i = 1, #skillWidgets_ do
@@ -341,6 +402,8 @@ function EnemyPanel.create(enemyData, combatState)
 
     -- 监听事件
     EventBus.on("combat_value_changed", EnemyPanel.onValueChanged_)
+    EventBus.on("buff_changed", EnemyPanel.onBuffChanged_)
+    EventBus.on("buff_expired", EnemyPanel.onBuffExpired_)
 
     return root_
 end
@@ -348,6 +411,8 @@ end
 --- 销毁
 function EnemyPanel.destroy()
     EventBus.off("combat_value_changed", EnemyPanel.onValueChanged_)
+    EventBus.off("buff_changed", EnemyPanel.onBuffChanged_)
+    EventBus.off("buff_expired", EnemyPanel.onBuffExpired_)
     root_ = nil
     hpBar_ = nil
     hpLabel_ = nil
@@ -357,6 +422,9 @@ function EnemyPanel.destroy()
     portrait_ = nil
     atkLabel_ = nil
     nameLabel_ = nil
+    buffSection_ = nil
+    buffWidgets_ = {}
+    visibleBuffs_ = {}
     skillWidgets_ = {}
     skillCharges_ = {}
 end
@@ -381,6 +449,14 @@ end
 ---@param index number
 function EnemyPanel.resetSkillCharge(index)
     skillCharges_[index] = 0
+    EnemyPanel.updateSkillChargeUI_(index)
+end
+
+--- 设置指定技能的充能值（由 TurnManager 同步 EnemyBase 状态时调用）
+---@param index number
+---@param value number
+function EnemyPanel.setSkillCharge(index, value)
+    skillCharges_[index] = value
     EnemyPanel.updateSkillChargeUI_(index)
 end
 
@@ -517,6 +593,163 @@ function EnemyPanel.updateSkillChargeUI_(index)
             text = string.format("%d/%d", math.floor(charge), math.floor(maxCharge)),
             color = { 200, 180, 255, 255 },
         })
+    end
+end
+
+-- ============================================================================
+-- Buff 显示更新（动态创建/销毁）
+-- ============================================================================
+
+--- 获取 buff 的显示配置
+---@param buffId string
+---@return table
+local function getBuffDisplay(buffId)
+    return BUFF_DISPLAY[buffId] or BUFF_DISPLAY_DEFAULT
+end
+
+--- 动态创建一个 buff widget
+---@param buffId string
+---@param stacks number
+---@return table { wrapper, container, stacksLabel }
+local function createBuffWidget(buffId, stacks)
+    local disp = getBuffDisplay(buffId)
+
+    local badge = UI.Panel {
+        id = "enemyBuff_badge_" .. buffId,
+        flexDirection = "row",
+        alignItems = "center",
+        backgroundColor = disp.bgColor,
+        borderRadius = 4,
+        borderWidth = 1,
+        borderColor = disp.borderColor,
+        paddingLeft = 5,
+        paddingRight = 5,
+        paddingTop = 2,
+        paddingBottom = 2,
+        gap = 3,
+        children = {
+            UI.Label {
+                text = disp.icon,
+                fontSize = 11,
+            },
+            UI.Label {
+                text = disp.name,
+                fontSize = 9,
+                color = disp.color,
+            },
+            UI.Label {
+                id = "enemyBuffStacks_" .. buffId,
+                text = "×" .. tostring(math.floor(stacks)),
+                fontSize = 10,
+                color = disp.color,
+                fontWeight = "bold",
+            },
+        },
+    }
+
+    local typeLabel = disp.positive and "增益" or "减益"
+    local wrapper = SkillTooltip {
+        id = "enemyBuffTooltip_" .. buffId,
+        title = disp.name,
+        desc = disp.desc,
+        richDesc = {
+            { text = "类型: " .. typeLabel, color = disp.positive
+                and { 100, 220, 255, 230 }
+                or { 255, 100, 100, 230 } },
+            { text = "当前层数: " .. tostring(math.floor(stacks)),
+              color = disp.tipColor },
+        },
+        delay = 0.15,
+        maxWidth = 200,
+        children = { badge },
+    }
+
+    return {
+        wrapper     = wrapper,
+        container   = badge,
+        stacksLabel = nil,
+    }
+end
+
+--- 响应 buff_changed 事件（仅处理 enemy 目标）
+---@param data table { target, buffId, oldStacks, newStacks, delta }
+function EnemyPanel.onBuffChanged_(data)
+    if data.target ~= "enemy" then return end
+
+    local buffId = data.buffId
+    local newStacks = data.newStacks or 0
+    local oldStacks = data.oldStacks or 0
+
+    if newStacks > 0 then
+        local widget = buffWidgets_[buffId]
+
+        if not widget then
+            widget = createBuffWidget(buffId, newStacks)
+            buffWidgets_[buffId] = widget
+
+            if buffSection_ then
+                buffSection_:AddChild(widget.wrapper)
+                widget.stacksLabel = buffSection_:FindById("enemyBuffStacks_" .. buffId)
+            end
+        end
+
+        -- 更新层数文本
+        if widget.stacksLabel then
+            widget.stacksLabel:SetStyle({
+                text = "×" .. tostring(math.floor(newStacks)),
+            })
+        end
+
+        visibleBuffs_[buffId] = true
+
+        -- 层数变化时播放脉冲动画
+        if newStacks ~= oldStacks and widget.container then
+            widget.container:Animate({
+                keyframes = {
+                    [0]   = { scale = 1.2, opacity = 0.7 },
+                    [0.5] = { scale = 1.0, opacity = 1.0 },
+                    [1]   = { scale = 1.0, opacity = 1.0 },
+                },
+                duration = 0.25,
+                easing = "easeOutBack",
+            })
+        end
+
+        -- 显示 buff 区
+        if buffSection_ then
+            buffSection_:SetStyle({ visible = true })
+        end
+    else
+        EnemyPanel.removeBuff_(buffId)
+    end
+end
+
+--- 响应 buff_expired 事件
+---@param data table { target, buffId }
+function EnemyPanel.onBuffExpired_(data)
+    if data.target ~= "enemy" then return end
+    EnemyPanel.removeBuff_(data.buffId)
+end
+
+--- 移除指定 buff widget，无活跃 buff 时隐藏整个区域
+---@param buffId string
+function EnemyPanel.removeBuff_(buffId)
+    visibleBuffs_[buffId] = nil
+    local widget = buffWidgets_[buffId]
+    if widget then
+        if buffSection_ and widget.wrapper then
+            buffSection_:RemoveChild(widget.wrapper)
+        end
+        buffWidgets_[buffId] = nil
+    end
+
+    local hasAny = false
+    for _ in pairs(visibleBuffs_) do
+        hasAny = true
+        break
+    end
+    if not hasAny and buffSection_ then
+        buffSection_:SetStyle({ visible = false })
     end
 end
 

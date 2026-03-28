@@ -127,15 +127,17 @@ end
 -- ============================================================================
 
 function SkillTooltip:RenderTooltip(nvg)
-    local title   = self.title_
-    local desc    = self.desc_
-    local details = self.details_
-    local maxW    = self.maxWidth_
-    local alpha   = self.opacity_
+    local title    = self.title_
+    local desc     = self.desc_
+    local richDesc = self.richDesc_
+    local details  = self.details_
+    local maxW     = self.maxWidth_
+    local alpha    = self.opacity_
 
     local fontFamily    = Theme.FontFamily()
     local titleFontSize = Theme.FontSizeOf("small") + 2
     local descFontSize  = Theme.FontSizeOf("small")
+    local richFontSize  = Theme.FontSizeOf("small") - 1
     local detFontSize   = Theme.FontSizeOf("small") - 1
 
     local contentW = maxW - PADDING_H * 2
@@ -151,7 +153,8 @@ function SkillTooltip:RenderTooltip(nvg)
 
     -- 描述（多行），用 nvgTextBoxBounds 精确测量
     local descH = 0
-    local hasSeparator = (desc ~= "" or details ~= "")
+    local hasContent = (desc ~= "" or details ~= "" or (richDesc and #richDesc > 0))
+    local hasSeparator = hasContent
     local separatorH = hasSeparator and (GAP * 2 + 1) or 0
 
     if desc ~= "" then
@@ -168,6 +171,32 @@ function SkillTooltip:RenderTooltip(nvg)
         end
     end
 
+    -- 富文本段落高度
+    local richBlockH = 0
+    local richLineHeights = {}
+    if richDesc and #richDesc > 0 then
+        nvgFontSize(nvg, richFontSize)
+        nvgTextAlign(nvg, NVG_ALIGN_LEFT + NVG_ALIGN_TOP)
+        for idx, entry in ipairs(richDesc) do
+            local txt = entry.text or ""
+            if txt ~= "" then
+                local bounds = nvgTextBoxBounds(nvg, 0, 0, contentW, txt)
+                local lh = 0
+                if bounds and bounds[4] and bounds[2] then
+                    lh = bounds[4] - bounds[2]
+                else
+                    local fullW = nvgTextBounds(nvg, 0, 0, txt) or 0
+                    local lines = math.max(1, math.ceil(fullW / contentW))
+                    lh = lines * richFontSize * 1.4
+                end
+                richLineHeights[idx] = lh
+                richBlockH = richBlockH + lh + 2  -- 2px 行间距
+            else
+                richLineHeights[idx] = 0
+            end
+        end
+    end
+
     -- 底部详情（单行）
     local detH = 0
     if details ~= "" then
@@ -181,6 +210,13 @@ function SkillTooltip:RenderTooltip(nvg)
     local tooltipH = PADDING_V + titleLineH + separatorH
     if descH > 0 then
         tooltipH = tooltipH + descH + GAP
+    end
+    if richBlockH > 0 then
+        -- 如果有 desc 和 richDesc 之间加分隔
+        if descH > 0 then
+            tooltipH = tooltipH + GAP + 1 + GAP  -- 小分隔线
+        end
+        tooltipH = tooltipH + richBlockH + GAP
     end
     if detH > 0 then
         tooltipH = tooltipH + detH
@@ -279,6 +315,34 @@ function SkillTooltip:RenderTooltip(nvg)
         nvgFillColor(nvg, nvgRGBA(220, 220, 230, math.floor(230 * alpha)))
         nvgTextBox(nvg, x + PADDING_H, curY, contentW, desc)
         curY = curY + descH + GAP
+    end
+
+    -- 富文本段落（每段独立颜色）
+    if richDesc and #richDesc > 0 then
+        -- desc 与 richDesc 之间画一条淡分隔线
+        if descH > 0 then
+            curY = curY + GAP
+            nvgBeginPath(nvg)
+            nvgMoveTo(nvg, x + PADDING_H, curY)
+            nvgLineTo(nvg, x + tooltipW - PADDING_H, curY)
+            nvgStrokeColor(nvg, nvgRGBA(80, 80, 100, math.floor(60 * alpha)))
+            nvgStrokeWidth(nvg, 1)
+            nvgStroke(nvg)
+            curY = curY + 1 + GAP
+        end
+
+        nvgFontSize(nvg, richFontSize)
+        nvgTextAlign(nvg, NVG_ALIGN_LEFT + NVG_ALIGN_TOP)
+        for idx, entry in ipairs(richDesc) do
+            local txt = entry.text or ""
+            if txt ~= "" then
+                local c = entry.color or { 220, 220, 230, 230 }
+                nvgFillColor(nvg, nvgRGBA(c[1], c[2], c[3], math.floor((c[4] or 230) * alpha)))
+                nvgTextBox(nvg, x + PADDING_H, curY, contentW, txt)
+                curY = curY + (richLineHeights[idx] or 0) + 2
+            end
+        end
+        curY = curY + GAP - 2  -- 补偿最后一行多加的 2px
     end
 
     -- 底部详情（灰色）

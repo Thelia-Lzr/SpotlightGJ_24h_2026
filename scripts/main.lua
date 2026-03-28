@@ -166,10 +166,22 @@ function StartTestBattle()
     if config.playerInstance then
         settlement_:setP2References(config.playerInstance, buffSystem_)
     end
+    if config.enemyInstance then
+        settlement_:setEnemyInstance(config.enemyInstance)
+    end
 
     -- 初始化回合管理器（传入 boardInput 实现回合间输入锁定）
     turnManager_ = TurnManager.new(combatState_, EnemyPanel, config, battle.input)
     turnManager_:setBoard(battle.board)
+    turnManager_:setBuffSystem(buffSystem_)
+
+    -- 为敌怪实例注入外部依赖（board / buffSystem）
+    if config.enemyInstance and config.enemyInstance.setBoard then
+        config.enemyInstance:setBoard(battle.board)
+    end
+    if config.enemyInstance and config.enemyInstance.setBuffSystem then
+        config.enemyInstance:setBuffSystem(buffSystem_)
+    end
 
     -- 注册玩家技能点击回调
     CharacterPanel.setSkillCallback("battle", function()

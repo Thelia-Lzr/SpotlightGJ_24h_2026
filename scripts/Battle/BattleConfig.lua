@@ -4,24 +4,24 @@
 -- P1: 使用 CharacterBase/EnemyBase 数据类创建配置
 -- ============================================================================
 
-local Thelia    = require("Character.Thelia")
-local Scarecrow = require("Enemy.Scarecrow")
+local Thelia     = require("Character.Thelia")
+local StoneGolem = require("Enemy.StoneGolem")
 
 local BattleConfig = {}
 
---- 创建测试用 BattleConfig（Thelia vs Scarecrow）
+--- 创建测试用 BattleConfig（Thelia vs StoneGolem）
 --- 使用角色/敌机数据类的 toBattleConfig() 方法
 ---@return table config
 function BattleConfig.createTestBattle()
-    local thelia    = Thelia.new()
-    local scarecrow = Scarecrow.new()
+    local thelia     = Thelia.new()
+    local stoneGolem = StoneGolem.new()
 
     return {
         player = thelia:toBattleConfig(),
-        enemy  = scarecrow:toBattleConfig(),
+        enemy  = stoneGolem:toBattleConfig(),
         -- 运行时实例引用（供 TurnManager 等调用技能逻辑）
         playerInstance = thelia,
-        enemyInstance  = scarecrow,
+        enemyInstance  = stoneGolem,
         environment = {
             background  = "image/backgrounds/bg_jungle_day.png",
             chapter     = 1,

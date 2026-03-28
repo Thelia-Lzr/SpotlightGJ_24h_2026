@@ -69,6 +69,13 @@ function Settlement:setP2References(playerInstance, buffSystem)
     print("[Settlement] P2 references injected")
 end
 
+--- 注入敌怪实例引用（用于被动技能查询，如 StoneGolem 岩石护体）
+---@param enemyInstance table EnemyBase 子类实例
+function Settlement:setEnemyInstance(enemyInstance)
+    self.enemyInstance_ = enemyInstance
+    print("[Settlement] Enemy instance injected: " .. (enemyInstance.name or "?"))
+end
+
 -- ============================================================================
 -- 事件绑定
 -- ============================================================================
@@ -155,6 +162,39 @@ function Settlement:settle(matchedGems, combo)
         gemCount, combo, critTotalCount, tostring(nanoActive)))
 end
 
+--- 对敌方造成伤害（应用玩家 debuff 减伤 + 敌怪被动减伤后）
+---@param damage number 原始伤害
+---@param source string 来源描述
+function Settlement:damageEnemy_(damage, source)
+    local finalDamage = damage
+
+    -- 1. 玩家 debuff 减伤（如「缠绕」每层 -15%）
+    if self.buffSystem_ then
+        local reduceRate = self.buffSystem_:getDamageReduceRate("player")
+        if reduceRate > 0 then
+            finalDamage = finalDamage * (1 - reduceRate)
+            print(string.format("[Settlement] Player debuff reduce: %g × %.0f%% → %g",
+                damage, (1 - reduceRate) * 100, finalDamage))
+        end
+    end
+
+    -- 2. 敌怪被动减伤（如 StoneGolem「岩石护体」）
+    local reduction = 0
+    if self.enemyInstance_ and self.enemyInstance_.getDamageReduction then
+        reduction = self.enemyInstance_:getDamageReduction()
+    end
+
+    finalDamage = math.max(0, math.floor(finalDamage) - reduction)
+    if reduction > 0 then
+        print(string.format("[Settlement] Enemy passive reduction: -%g → %g",
+            reduction, finalDamage))
+    end
+
+    if finalDamage > 0 then
+        self.combatState_:applyDamage("enemy", finalDamage, source)
+    end
+end
+
 --- 根据宝石类型应用效果到 CombatState
 ---@param gemType string 宝石类型
 ---@param value number 计算后的数值
@@ -164,7 +204,7 @@ function Settlement:applyEffect_(gemType, value, clearMethod)
 
     if gemType == GemTypes.ATTACK then
         -- 攻击 → 对敌方造成伤害（先扣盾再扣血）
-        self.combatState_:applyDamage("enemy", value, "attack_" .. (clearMethod or "?"))
+        self:damageEnemy_(value, "attack_" .. (clearMethod or "?"))
 
     elseif gemType == GemTypes.DEFENSE then
         -- 防御 → 加己方护盾
@@ -176,14 +216,14 @@ function Settlement:applyEffect_(gemType, value, clearMethod)
 
     elseif gemType == GemTypes.ENEMY_TOKEN then
         -- 敌怪 token → 对敌方造成伤害
-        self.combatState_:applyDamage("enemy", value, "enemy_token_" .. (clearMethod or "?"))
+        self:damageEnemy_(value, "enemy_token_" .. (clearMethod or "?"))
 
     elseif gemType == GemTypes.PLAYER_TOKEN then
         -- 己方 token → 加己方充能
         self.combatState_:apply("player", "charge", value, "player_token_" .. (clearMethod or "?"))
 
     else
-        self.combatState_:applyDamage("enemy", value, "unknown_" .. (clearMethod or "?"))
+        self:damageEnemy_(value, "unknown_" .. (clearMethod or "?"))
     end
 end
 

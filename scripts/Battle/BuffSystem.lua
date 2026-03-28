@@ -28,6 +28,37 @@ BUFF_DEFS["nanomachine"] = {
     -- 由 ParticleSettlement 查询并生成额外纳米粒子
 }
 
+-- 岩石护体 buff（石像被动：棋盘上每有 1 颗石块减伤 1，最多 3）
+-- 层数由 StoneGolem 动态同步，不自然衰减
+BUFF_DEFS["rock_body"] = {
+    id           = "rock_body",
+    name         = "岩石护体",
+    maxStacks    = 3,
+    decayPerTurn = 0,           -- 不自动衰减，由石块数驱动
+}
+
+-- 缠绕 debuff（食人花「藤蔓缠绕」施加）
+-- 每层使玩家造成的伤害 -15%（2 层 = -30%），每回合衰减 1 层
+BUFF_DEFS["entangle"] = {
+    id           = "entangle",
+    name         = "缠绕",
+    maxStacks    = 3,
+    decayPerTurn = 1,
+    damageReduce = 0.15,        -- 每层减伤 15%
+}
+
+-- 中毒 debuff（食人花「毒孢喷射」施加）
+-- 每次玩家移动宝石时，损失等同中毒层数的血量（无视护盾）
+-- 每回合衰减 1 层；使用技能不触发
+BUFF_DEFS["poison"] = {
+    id           = "poison",
+    name         = "中毒",
+    maxStacks    = math.huge,   -- 可无限叠加
+    decayPerTurn = 1,           -- 每回合衰减 1 层
+    onSwapDamage = true,        -- 移动宝石时触发伤害（伤害 = 当前层数）
+    bypassShield = true,        -- 无视护盾，直接扣血
+}
+
 -- ============================================================================
 -- 构造 / 销毁
 -- ============================================================================
@@ -168,6 +199,23 @@ function BuffSystem:hasBuff(target, buffId)
     return self:getStacks(target, buffId) > 0
 end
 
+--- 获取目标的伤害减免比例（由 damageReduce 类 debuff 叠加）
+--- 返回 0~1 之间的值，如 0.3 代表减少 30% 伤害
+---@param target string "player"|"enemy"
+---@return number
+function BuffSystem:getDamageReduceRate(target)
+    local targetBuffs = self.activeBuffs_[target]
+    if not targetBuffs then return 0 end
+
+    local totalReduce = 0
+    for _, entry in pairs(targetBuffs) do
+        if entry.def.damageReduce and entry.def.damageReduce > 0 and entry.stacks > 0 then
+            totalReduce = totalReduce + entry.def.damageReduce * entry.stacks
+        end
+    end
+    return math.min(totalReduce, 1.0)  -- 最多 100%
+end
+
 --- 获取目标的所有活跃 buff
 ---@param target string
 ---@return table<string, number> buffId → stacks
@@ -186,16 +234,99 @@ end
 -- 回合钩子
 -- ============================================================================
 
---- 回合结束时衰减所有 buff
+--- 玩家移动宝石时触发（处理 onSwapDamage 类 debuff，如中毒）
+---@param target string "player"|"enemy"
+function BuffSystem:onSwap(target)
+    local targetBuffs = self.activeBuffs_[target]
+    if not targetBuffs then return end
+
+    for buffId, entry in pairs(targetBuffs) do
+        if entry.def.onSwapDamage and entry.stacks > 0 then
+            local damage = entry.stacks
+            if entry.def.bypassShield then
+                self.combatState_:apply(target, "hp", -damage,
+                    buffId .. "_swap/" .. entry.stacks .. "stacks")
+            else
+                self.combatState_:applyDamage(target, damage, buffId .. "_swap")
+            end
+
+            print(string.format("[BuffSystem] %s.%s swap trigger: %g damage (%g stacks)",
+                target, buffId, damage, entry.stacks))
+
+            EventBus.emit("debuff_tick", {
+                target   = target,
+                buffId   = buffId,
+                damage   = damage,
+                stacks   = entry.stacks,
+                trigger  = "swap",
+                bypassShield = entry.def.bypassShield or false,
+            })
+        end
+    end
+end
+
+--- 回合开始时触发 buff 效果（如中毒伤害）
+--- 流程：先造成 tick 伤害 → 再衰减 1 层
+---@param target string "player"|"enemy"
+function BuffSystem:onTurnStart(target)
+    local targetBuffs = self.activeBuffs_[target]
+    if not targetBuffs then return end
+
+    -- 收集需要 tick 的 buff
+    local toTick = {}
+    for buffId, entry in pairs(targetBuffs) do
+        if entry.def.damagePerTick and entry.def.damagePerTick > 0 and entry.stacks > 0 then
+            toTick[#toTick + 1] = { id = buffId, def = entry.def, stacks = entry.stacks }
+        end
+    end
+
+    -- 执行 tick 伤害
+    for _, item in ipairs(toTick) do
+        local damage = item.def.damagePerTick
+        if item.def.bypassShield then
+            -- 无视护盾，直接扣血
+            self.combatState_:apply(target, "hp", -damage,
+                item.id .. "_tick/" .. item.stacks .. "stacks")
+            print(string.format("[BuffSystem] %s.%s tick: %g damage (bypass shield), %g stacks remaining",
+                target, item.id, damage, item.stacks))
+        else
+            self.combatState_:applyDamage(target, damage, item.id .. "_tick")
+        end
+
+        EventBus.emit("debuff_tick", {
+            target   = target,
+            buffId   = item.id,
+            damage   = damage,
+            stacks   = item.stacks,
+            bypassShield = item.def.bypassShield or false,
+        })
+    end
+
+    -- tick 后衰减（仅衰减有 damagePerTick 的 buff；非 tick 类在 onTurnEnd 衰减）
+    local toDecay = {}
+    for buffId, entry in pairs(targetBuffs) do
+        if entry.def.decayPerTurn and entry.def.decayPerTurn > 0
+            and entry.def.damagePerTick then
+            toDecay[#toDecay + 1] = { id = buffId, decay = entry.def.decayPerTurn }
+        end
+    end
+
+    for _, item in ipairs(toDecay) do
+        self:removeStacks(target, item.id, item.decay)
+    end
+end
+
+--- 回合结束时衰减所有 buff（不含 tick 伤害的 buff，它们在 onTurnStart 处理）
 ---@param target string "player"|"enemy"
 function BuffSystem:onTurnEnd(target)
     local targetBuffs = self.activeBuffs_[target]
     if not targetBuffs then return end
 
-    -- 收集需要衰减的 buff（遍历中不直接修改表）
+    -- 收集需要衰减的 buff（仅处理没有 damagePerTick 的 buff，有 tick 的在 onTurnStart 衰减）
     local toDecay = {}
     for buffId, entry in pairs(targetBuffs) do
-        if entry.def.decayPerTurn and entry.def.decayPerTurn > 0 then
+        if entry.def.decayPerTurn and entry.def.decayPerTurn > 0
+            and not entry.def.damagePerTick then
             toDecay[#toDecay + 1] = { id = buffId, decay = entry.def.decayPerTurn }
         end
     end

@@ -39,6 +39,9 @@ function TurnManager.new(combatState, enemyPanel, battleConfig, boardInput)
     self.enemyInstance_ = battleConfig.enemyInstance or nil
     self.playerInstance_ = battleConfig.playerInstance or nil
 
+    -- BuffSystem 引用（用于回合开始 debuff tick）
+    self.buffSystem_ = nil
+
     -- 棋盘引用（技能释放需要）
     self.board_ = nil
 
@@ -105,6 +108,10 @@ function TurnManager:bindEvents_()
     -- 玩家开始交换 → 进入 ANIMATING
     self.onSwapStarted_ = function(data)
         if self.state_ == TurnManager.STATE_PLAYER_INPUT then
+            -- 移动宝石时触发 onSwapDamage 类 debuff（如中毒）
+            if self.buffSystem_ then
+                self.buffSystem_:onSwap("player")
+            end
             self.turnCount_ = self.turnCount_ + 1
             self:setState_(TurnManager.STATE_ANIMATING)
         end
@@ -299,20 +306,10 @@ end
 function TurnManager:syncSkillChargeUI_(index)
     if not self.enemyPanel_ or not self.enemyInstance_ then return end
     local charges = self.enemyInstance_.skillCharges
-    local skills = self.enemyInstance_.skills
-    if not charges or not skills then return end
+    if not charges then return end
 
-    -- 直接设置 EnemyPanel 的 skillCharges_ 并更新 UI
-    -- EnemyPanel 模块级变量无法直接访问，用 resetSkillCharge 和手动设置
-    -- 这里用一个间接方式：先重置到 0，再 advance 到正确值
-    -- 简化：如果 EnemyBase 的充能已满（被 useSkill 重置），则 resetUI
     local charge = charges[index] or 0
-    local skill = skills[index]
-    if skill and charge == 0 then
-        self.enemyPanel_.resetSkillCharge(index)
-    end
-    -- 注：EnemyPanel.advanceSkillCharges() 在下面 enemyUseSkills_ 时不再调用
-    -- 充能 UI 由这里手动驱动
+    self.enemyPanel_.setSkillCharge(index, charge)
 end
 
 --- 敌人技能释放
@@ -371,7 +368,28 @@ function TurnManager:endEnemyTurn_()
         return
     end
 
-    -- P2: 回合结束钩子——玩家角色 buff 衰减等
+    -- 玩家回合开始钩子——BuffSystem tick（中毒等 debuff 伤害 + 衰减）
+    if self.buffSystem_ then
+        self.buffSystem_:onTurnStart("player")
+    end
+
+    -- 玩家角色自身的回合开始钩子
+    if self.playerInstance_ and self.playerInstance_.onTurnStart then
+        self.playerInstance_:onTurnStart(self.combatState_)
+    end
+
+    -- 检查 tick 伤害是否击杀玩家
+    local pAfterTick = self.combatState_:getPlayer()
+    if pAfterTick.hp <= 0 then
+        self:setState_(TurnManager.STATE_BATTLE_END)
+        EventBus.emit("battle_end", { won = false, turns = self.turnCount_ })
+        return
+    end
+
+    -- 回合结束钩子——玩家角色 buff 衰减等（仅处理非 tick 类 buff）
+    if self.buffSystem_ then
+        self.buffSystem_:onTurnEnd("player")
+    end
     if self.playerInstance_ and self.playerInstance_.onTurnEnd then
         self.playerInstance_:onTurnEnd(self.combatState_)
     end
@@ -392,6 +410,12 @@ end
 ---@param board table Board 实例
 function TurnManager:setBoard(board)
     self.board_ = board
+end
+
+--- 设置 BuffSystem 引用（用于回合开始时 debuff tick 结算）
+---@param buffSystem table BuffSystem 实例
+function TurnManager:setBuffSystem(buffSystem)
+    self.buffSystem_ = buffSystem
 end
 
 --- 玩家释放战技
@@ -458,7 +482,7 @@ function TurnManager:usePlayerUltimate()
         return false
     end
 
-    self:playSFX_(Config.SFX.SKILL_RELEASE)
+    self:playSFX_(Config.SFX.ULTIMATE_CAST)
     EventBus.emit("player_skill_used", { skillType = "ultimate", result = result })
 
     -- 大绝的真实伤害可能已经击杀敌人

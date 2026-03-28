@@ -22,8 +22,8 @@
 
 | 属性 | 字段 | 值 | 说明 |
 |------|------|-----|------|
-| 生命值 | `HP` | 45 | 高血量，需要多回合击败 |
-| 攻击力 | `ATK` | 4 | 中低威胁，持续施压 |
+| 生命值 | `HP` | 180 | 极高血量，持久战型精英 |
+| 攻击力 | `ATK` | 10 | 普攻 10 点伤害，稳定施压 |
 
 ---
 
@@ -38,7 +38,7 @@
 
 #### 效果
 
-1. 对玩家造成 **12 点伤害**
+1. 对玩家造成 **30 点伤害**
 2. 将棋盘上随机 **3 颗普通宝石**变为**石块障碍**
 
 #### 石块障碍
@@ -81,8 +81,8 @@ StoneGolem = {
     name = "StoneGolem",
     type = "enemy",
 
-    HP  = 45,
-    ATK = 4,
+    HP  = 180,
+    ATK = 10,
 
     counter_gem_shape = "rubble",
     counter_effect = {
@@ -94,10 +94,10 @@ StoneGolem = {
     skills = {
         {
             name        = "大地震颤",
-            description = "造成 12 点伤害，并将 3 颗宝石变为石块障碍。",
+            description = "造成 30 点伤害，并将 3 颗宝石变为石块障碍。",
             max_charge  = 4,
             effect      = {
-                { type = "damage", value = 12 },
+                { type = "damage", value = 30 },
                 { type = "spawn_obstacle", obstacle = "stone_block", count = 3 },
             },
         },

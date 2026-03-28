@@ -91,15 +91,50 @@ local CRIT_TIER_COLORS = {
     [100] = { 255, 80, 220, 255 },    -- T3：紫红
 }
 
--- Buff 显示配置
+-- Buff 显示配置（与 BuffSystem.BUFF_DEFS 对齐）
 local BUFF_DISPLAY = {
     nanomachine = {
         icon        = "⚙",
         name        = "纳米机械",
+        desc        = "每颗消除的宝石额外造成1点伤害",
+        tipColor    = { 0, 220, 220, 230 },
         color       = { 0, 220, 220, 255 },
         bgColor     = { 0, 140, 150, 60 },
         borderColor = { 0, 200, 210, 120 },
+        positive    = true,
     },
+    entangle = {
+        icon        = "🌿",
+        name        = "缠绕",
+        desc        = "每层降低玩家15%伤害",
+        tipColor    = { 100, 200, 80, 230 },
+        color       = { 100, 200, 80, 255 },
+        bgColor     = { 40, 80, 30, 60 },
+        borderColor = { 80, 160, 50, 120 },
+        positive    = false,
+    },
+    poison = {
+        icon        = "☠",
+        name        = "中毒",
+        desc        = "每次移动宝石损失等同层数的血量(无视护盾)，每回合衰减1层",
+        tipColor    = { 120, 255, 80, 230 },
+        color       = { 120, 255, 80, 255 },
+        bgColor     = { 60, 100, 30, 60 },
+        borderColor = { 100, 180, 50, 120 },
+        positive    = false,
+    },
+}
+
+-- 未注册 buff 的默认显示
+local BUFF_DISPLAY_DEFAULT = {
+    icon        = "◆",
+    name        = "未知",
+    desc        = "",
+    tipColor    = { 200, 200, 200, 230 },
+    color       = { 200, 200, 200, 255 },
+    bgColor     = { 80, 80, 80, 60 },
+    borderColor = { 120, 120, 120, 120 },
+    positive    = true,
 }
 
 -- 技能充能颜色
@@ -322,19 +357,39 @@ local function createSkillCircle(skillType, skillData, charge, maxCharge)
         },
     }
 
-    -- 用 SkillTooltip 包裹（多行结构化提示）
+    -- 用 SkillTooltip 包裹（多行结构化提示 + 会心强化富文本）
     local tipTitle = (skillData and skillData.name) or (isBattle and "战技" or "大绝")
     local tipDesc  = (skillData and skillData.desc) or ""
     local costInfo = (skillData and skillData.costTurn) and "消耗回合" or "不消耗回合"
     local tipDet   = string.format("充能: %d | %s", math.floor(maxCharge), costInfo)
 
+    -- 会心阈值强化描述（按阈值颜色）
+    local richDesc = nil
+    if isBattle then
+        richDesc = {
+            { text = "— 会心强化 —",              color = { 200, 180, 255, 200 } },
+            { text = "≥25: 随机生成2颗特殊宝石",   color = CRIT_TIER_COLORS[25] },
+            { text = "≥50: 倍率×1.0(替代×0.6); 充能需求降至5", color = CRIT_TIER_COLORS[50] },
+            { text = "≥100: 额外获得1点大绝充能",   color = CRIT_TIER_COLORS[100] },
+        }
+    else
+        -- 大绝 tooltip
+        richDesc = {
+            { text = "— 技能详情 —",             color = { 200, 180, 255, 200 } },
+            { text = "消耗全部纳米机械层数",       color = { 0, 220, 220, 230 } },
+            { text = "每层造成3点真实伤害(无视护盾)", color = { 255, 100, 100, 230 } },
+            { text = "随机破坏MAG颗宝石(间接×0.6)", color = { 200, 140, 255, 230 } },
+        }
+    end
+
     return SkillTooltip {
         id = idPrefix .. "Tooltip",
         title = tipTitle,
         desc = tipDesc,
+        richDesc = richDesc,
         details = tipDet,
         delay = 0.2,
-        maxWidth = 180,
+        maxWidth = 220,
         children = { circleWidget },
     }
 end
@@ -389,42 +444,47 @@ function CharacterPanel.create(playerData, combatState)
         paddingRight = 4,
         gap = 4,
         children = {
-            -- 属性面板
+            -- 角色名称
+            UI.Label {
+                id = "charName",
+                text = playerData.name or playerData.id or "???",
+                fontSize = 12,
+                color = { 255, 220, 180, 230 },
+                textAlign = "center",
+                fontWeight = "bold",
+            },
+
+            -- 属性面板（单行 ATK MAG DEF）
             UI.Panel {
                 id = "statsPanel",
-                flexDirection = "column",
+                flexDirection = "row",
+                justifyContent = "center",
                 alignItems = "center",
                 backgroundColor = { 0, 0, 0, 100 },
                 borderRadius = 6,
-                paddingTop = 4,
-                paddingBottom = 4,
-                paddingLeft = 8,
-                paddingRight = 8,
-                gap = 2,
+                paddingTop = 3,
+                paddingBottom = 3,
+                paddingLeft = 6,
+                paddingRight = 6,
+                gap = 5,
                 children = {
-                    UI.Panel {
-                        flexDirection = "row",
-                        gap = 6,
-                        children = {
-                            UI.Label {
-                                id = "atkLabel",
-                                text = "ATK:" .. (stats.ATK or 0),
-                                fontSize = 11,
-                                color = { 255, 120, 100, 255 },
-                            },
-                            UI.Label {
-                                id = "defLabel",
-                                text = "DEF:" .. (stats.DEF or 0),
-                                fontSize = 11,
-                                color = { 100, 160, 255, 255 },
-                            },
-                        },
+                    UI.Label {
+                        id = "atkLabel",
+                        text = "ATK:" .. (stats.ATK or 0),
+                        fontSize = 10,
+                        color = { 255, 120, 100, 255 },
                     },
                     UI.Label {
                         id = "magLabel",
                         text = "MAG:" .. (stats.MAG or 0),
-                        fontSize = 11,
+                        fontSize = 10,
                         color = { 200, 140, 255, 255 },
+                    },
+                    UI.Label {
+                        id = "defLabel",
+                        text = "DEF:" .. (stats.DEF or 0),
+                        fontSize = 10,
+                        color = { 100, 160, 255, 255 },
                     },
                 },
             },
@@ -498,7 +558,7 @@ function CharacterPanel.create(playerData, combatState)
                 },
             },
 
-            -- Buff 显示区（初始隐藏，有 buff 时显示）
+            -- Buff 显示区（初始隐藏，动态添加 buff widget）
             UI.Panel {
                 id = "buffSection",
                 width = "90%",
@@ -508,48 +568,12 @@ function CharacterPanel.create(playerData, combatState)
                 alignItems = "center",
                 gap = 4,
                 visible = false,
-                children = {
-                    -- 纳米机械 buff 徽标
-                    UI.Panel {
-                        id = "buff_nanomachine",
-                        flexDirection = "row",
-                        alignItems = "center",
-                        backgroundColor = BUFF_DISPLAY.nanomachine.bgColor,
-                        borderRadius = 4,
-                        borderWidth = 1,
-                        borderColor = BUFF_DISPLAY.nanomachine.borderColor,
-                        paddingLeft = 5,
-                        paddingRight = 5,
-                        paddingTop = 2,
-                        paddingBottom = 2,
-                        gap = 3,
-                        visible = false,
-                        children = {
-                            UI.Label {
-                                text = BUFF_DISPLAY.nanomachine.icon,
-                                fontSize = 11,
-                            },
-                            UI.Label {
-                                text = BUFF_DISPLAY.nanomachine.name,
-                                fontSize = 9,
-                                color = BUFF_DISPLAY.nanomachine.color,
-                            },
-                            UI.Label {
-                                id = "buffStacks_nanomachine",
-                                text = "×0",
-                                fontSize = 10,
-                                color = BUFF_DISPLAY.nanomachine.color,
-                                fontWeight = "bold",
-                            },
-                        },
-                    },
-                },
             },
 
             -- 会心条
             critSection,
 
-            -- 角色立绘（原比例显示，不挤压）
+            -- 角色立绘（cover 模式填满容器，避免 contain 平铺伪影）
             UI.Panel {
                 id = "portraitContainer",
                 flex = 1,
@@ -563,7 +587,7 @@ function CharacterPanel.create(playerData, combatState)
                         width = "100%",
                         height = "100%",
                         backgroundImage = playerData.portraits and playerData.portraits[currentPortraitStage_] or "",
-                        backgroundFit = "contain",
+                        backgroundFit = "cover",
                     },
                 },
             },
@@ -599,10 +623,6 @@ function CharacterPanel.create(playerData, combatState)
 
     -- Buff 显示 UI 引用
     buffSection_ = root_:FindById("buffSection")
-    buffWidgets_.nanomachine = {
-        container   = root_:FindById("buff_nanomachine"),
-        stacksLabel = root_:FindById("buffStacks_nanomachine"),
-    }
 
     -- 技能充能 UI 引用
     skillBattleCircle_ = root_:FindById("skillBattleCircle")
@@ -980,8 +1000,82 @@ function CharacterPanel.shakeSkillCircle_(skillType)
 end
 
 -- ============================================================================
--- Buff 显示更新
+-- Buff 显示更新（动态创建/销毁）
 -- ============================================================================
+
+--- 获取 buff 的显示配置
+---@param buffId string
+---@return table
+local function getBuffDisplay(buffId)
+    return BUFF_DISPLAY[buffId] or BUFF_DISPLAY_DEFAULT
+end
+
+--- 动态创建一个 buff widget 并添加到 buffSection
+---@param buffId string
+---@param stacks number
+---@return table { wrapper, container, stacksLabel }
+local function createBuffWidget(buffId, stacks)
+    local disp = getBuffDisplay(buffId)
+
+    -- 内部 badge（图标 + 名称 + 层数）
+    local badge = UI.Panel {
+        id = "buff_badge_" .. buffId,
+        flexDirection = "row",
+        alignItems = "center",
+        backgroundColor = disp.bgColor,
+        borderRadius = 4,
+        borderWidth = 1,
+        borderColor = disp.borderColor,
+        paddingLeft = 5,
+        paddingRight = 5,
+        paddingTop = 2,
+        paddingBottom = 2,
+        gap = 3,
+        children = {
+            UI.Label {
+                text = disp.icon,
+                fontSize = 11,
+            },
+            UI.Label {
+                text = disp.name,
+                fontSize = 9,
+                color = disp.color,
+            },
+            UI.Label {
+                id = "buffStacks_" .. buffId,
+                text = "×" .. tostring(math.floor(stacks)),
+                fontSize = 10,
+                color = disp.color,
+                fontWeight = "bold",
+            },
+        },
+    }
+
+    -- 用 SkillTooltip 包裹以支持悬停详情
+    local typeLabel = disp.positive and "增益" or "减益"
+    local wrapper = SkillTooltip {
+        id = "buffTooltip_" .. buffId,
+        title = disp.name,
+        desc = disp.desc,
+        richDesc = {
+            { text = "类型: " .. typeLabel, color = disp.positive
+                and { 100, 220, 255, 230 }
+                or { 255, 100, 100, 230 } },
+            { text = "当前层数: " .. tostring(math.floor(stacks)),
+              color = disp.tipColor },
+        },
+        details = "每回合衰减1层",
+        delay = 0.15,
+        maxWidth = 200,
+        children = { badge },
+    }
+
+    return {
+        wrapper     = wrapper,
+        container   = badge,
+        stacksLabel = nil,  -- 稍后通过 FindById 获取
+    }
+end
 
 --- 响应 buff_changed 事件
 ---@param data table { target, buffId, oldStacks, newStacks, delta }
@@ -992,21 +1086,39 @@ function CharacterPanel.onBuffChanged_(data)
     local newStacks = data.newStacks or 0
     local oldStacks = data.oldStacks or 0
 
-    -- 查找对应的 widget
-    local widget = buffWidgets_[buffId]
-    if not widget then return end
-
     if newStacks > 0 then
-        -- 显示 buff 徽标
-        visibleBuffs_[buffId] = true
-        if widget.container then
-            widget.container:SetStyle({ visible = true })
+        local widget = buffWidgets_[buffId]
+
+        if not widget then
+            -- 首次出现：动态创建 buff widget
+            widget = createBuffWidget(buffId, newStacks)
+            buffWidgets_[buffId] = widget
+
+            -- 添加到 buffSection
+            if buffSection_ then
+                buffSection_:AddChild(widget.wrapper)
+                -- 获取层数 Label 引用
+                widget.stacksLabel = buffSection_:FindById("buffStacks_" .. buffId)
+            end
         end
+
+        -- 更新层数文本
         if widget.stacksLabel then
             widget.stacksLabel:SetStyle({
                 text = "×" .. tostring(math.floor(newStacks)),
             })
         end
+
+        -- 更新 tooltip 的 richDesc 层数显示
+        if widget.wrapper and widget.wrapper.richDesc_ then
+            local disp = getBuffDisplay(buffId)
+            widget.wrapper.richDesc_[2] = {
+                text = "当前层数: " .. tostring(math.floor(newStacks)),
+                color = disp.tipColor,
+            }
+        end
+
+        visibleBuffs_[buffId] = true
 
         -- 层数增加时播放脉冲动画
         if newStacks > oldStacks and widget.container then
@@ -1026,8 +1138,8 @@ function CharacterPanel.onBuffChanged_(data)
             buffSection_:SetStyle({ visible = true })
         end
     else
-        -- 隐藏该 buff 徽标
-        CharacterPanel.hideBuff_(buffId)
+        -- 层数归零，移除 widget
+        CharacterPanel.removeBuff_(buffId)
     end
 end
 
@@ -1035,16 +1147,20 @@ end
 ---@param data table { target, buffId }
 function CharacterPanel.onBuffExpired_(data)
     if data.target ~= "player" then return end
-    CharacterPanel.hideBuff_(data.buffId)
+    CharacterPanel.removeBuff_(data.buffId)
 end
 
---- 隐藏指定 buff 徽标，无活跃 buff 时隐藏整个区域
+--- 移除指定 buff widget，无活跃 buff 时隐藏整个区域
 ---@param buffId string
-function CharacterPanel.hideBuff_(buffId)
+function CharacterPanel.removeBuff_(buffId)
     visibleBuffs_[buffId] = nil
     local widget = buffWidgets_[buffId]
-    if widget and widget.container then
-        widget.container:SetStyle({ visible = false })
+    if widget then
+        -- 从 buffSection 移除 widget
+        if buffSection_ and widget.wrapper then
+            buffSection_:RemoveChild(widget.wrapper)
+        end
+        buffWidgets_[buffId] = nil
     end
 
     -- 检查是否还有其他活跃 buff
