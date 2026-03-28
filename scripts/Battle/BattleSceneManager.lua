@@ -36,6 +36,7 @@ function BattleSceneManager.enterBattle(battleConfig)
     self.combo = 0
     self.animQueue = AnimQueue.new()
     self.isProcessing = false  -- 正在处理 cascade
+    self.pendingActions_ = {}  -- 延迟到下一帧执行的回调队列
 
     -- 初始化棋盘
     self.board:init()
@@ -77,7 +78,20 @@ end
 --- 每帧更新
 ---@param dt number
 function BattleSceneManager.tick(dt)
-    if activeBattle_ and activeBattle_.animQueue then
+    if not activeBattle_ then return end
+
+    -- 先执行延迟回调（上一帧的 onComplete 注册的动作）
+    -- 必须在 UI 动画更新之前执行，确保新动画不被 BaseUpdate 覆盖
+    local pending = activeBattle_.pendingActions_
+    if #pending > 0 then
+        -- 取出当前队列，清空后再执行（避免执行过程中注册的新回调立即执行）
+        activeBattle_.pendingActions_ = {}
+        for _, fn in ipairs(pending) do
+            fn()
+        end
+    end
+
+    if activeBattle_.animQueue then
         activeBattle_.animQueue:tick(dt)
     end
 end
@@ -85,6 +99,14 @@ end
 -- ============================================================================
 -- 内部方法
 -- ============================================================================
+
+--- 将回调延迟到下一帧 tick() 开头执行
+--- 解决引擎 Widget.BaseUpdate 在 onComplete 返回后执行 self.animation_=nil
+--- 导致 onComplete 中同步启动的新动画被覆盖的问题
+---@param fn function
+function BattleSceneManager:defer_(fn)
+    self.pendingActions_[#self.pendingActions_ + 1] = fn
+end
 
 function BattleSceneManager:bindEvents_()
     self.onPlayerSwap_ = function(data)
@@ -123,10 +145,13 @@ function BattleSceneManager:handlePlayerSwap_(data)
     EventBus.emit("swap_started", { r1 = r1, c1 = c1, r2 = r2, c2 = c2 })
 
     -- 等待交换动画完成后开始 cascade 循环
+    -- 注意：onComplete 必须 defer 到下一帧，否则新动画会被 BaseUpdate 覆盖
     EventBus.emit("request_swap_anim", {
         r1 = r1, c1 = c1, r2 = r2, c2 = c2,
         onComplete = function()
-            self:startCascade_()
+            self:defer_(function()
+                self:startCascade_()
+            end)
         end,
     })
 end
@@ -176,29 +201,34 @@ function BattleSceneManager:startCascade_()
     })
 
     -- 请求消除动画，完成后继续
+    -- 注意：所有 onComplete 都必须 defer，防止 BaseUpdate 覆盖新动画
     EventBus.emit("request_remove_anim", {
         matchedGems = matchedGems,
         combo = self.combo,
         maxMatchLength = maxLen,
         onComplete = function()
-            -- 从数据层移除宝石
-            local removed = self.board:removeMarked()
+            self:defer_(function()
+                -- 从数据层移除宝石
+                local removed = self.board:removeMarked()
 
-            -- 下落
-            local drops = self.board:applyGravity()
+                -- 下落
+                local drops = self.board:applyGravity()
 
-            -- 填充
-            local newGems = self.board:fillEmpty()
+                -- 填充
+                local newGems = self.board:fillEmpty()
 
-            -- 请求下落+填充动画
-            EventBus.emit("request_drop_anim", {
-                drops = drops,
-                newGems = newGems,
-                onComplete = function()
-                    -- 递归检查下一轮 cascade
-                    self:startCascade_()
-                end,
-            })
+                -- 请求下落+填充动画
+                EventBus.emit("request_drop_anim", {
+                    drops = drops,
+                    newGems = newGems,
+                    onComplete = function()
+                        self:defer_(function()
+                            -- 递归检查下一轮 cascade
+                            self:startCascade_()
+                        end)
+                    end,
+                })
+            end)
         end,
     })
 end

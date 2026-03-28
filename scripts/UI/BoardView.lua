@@ -24,10 +24,12 @@ local imageMap_ = nil
 ---@type table|nil
 local boardInput_ = nil
 
-local CELL_SIZE  = Config.UI.GEM_SIZE
-local CELL_GAP   = Config.UI.GEM_GAP
-local CELL_TOTAL = CELL_SIZE + CELL_GAP
-local BOARD_PAD  = Config.UI.BOARD_PADDING
+local CELL_SIZE    = Config.UI.GEM_SIZE
+local CELL_GAP     = Config.UI.GEM_GAP
+local CELL_TOTAL   = CELL_SIZE + CELL_GAP
+local BOARD_PAD    = Config.UI.BOARD_PADDING
+local GEM_INSET    = Config.UI.GEM_INSET       -- 宝石图像每边内缩
+local GEM_DISPLAY  = CELL_SIZE - GEM_INSET * 2  -- 宝石实际显示尺寸
 
 --- 创建棋盘视图
 ---@param board table Board 实例
@@ -58,8 +60,8 @@ function BoardView.create(board, imageMap, boardInput)
     selectionHighlight_ = UI.Panel {
         id = "selHighlight",
         position = "absolute",
-        width = CELL_SIZE + 4,
-        height = CELL_SIZE + 4,
+        width = GEM_DISPLAY + 4,
+        height = GEM_DISPLAY + 4,
         borderWidth = 2,
         borderColor = { 255, 255, 100, 220 },
         borderRadius = 6,
@@ -94,13 +96,13 @@ function BoardView.getGemWidget(gemId)
     return gemWidgets_[gemId]
 end
 
---- 获取棋盘格子的屏幕像素位置（左上角）
+--- 获取宝石显示位置（格子左上角 + inset 偏移，使宝石居中于格子）
 ---@param row number
 ---@param col number
 ---@return number x, number y
 function BoardView.getCellPosition(row, col)
-    local x = BOARD_PAD + (col - 1) * CELL_TOTAL
-    local y = BOARD_PAD + (row - 1) * CELL_TOTAL
+    local x = BOARD_PAD + (col - 1) * CELL_TOTAL + GEM_INSET
+    local y = BOARD_PAD + (row - 1) * CELL_TOTAL + GEM_INSET
     return x, y
 end
 
@@ -163,8 +165,8 @@ function BoardView.createGemWidget_(gem)
         position = "absolute",
         left = x,
         top = y,
-        width = CELL_SIZE,
-        height = CELL_SIZE,
+        width = GEM_DISPLAY,
+        height = GEM_DISPLAY,
         backgroundImage = img,
         backgroundSize = "contain",
         borderRadius = 4,

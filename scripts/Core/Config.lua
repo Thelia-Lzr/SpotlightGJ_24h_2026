@@ -44,12 +44,13 @@ Config.ANIM = {
 
 -- UI 尺寸（CSS 像素，UI.Scale.DEFAULT 下 1px ≈ 1 CSS px）
 Config.UI = {
-    GEM_SIZE         = 62,   -- 宝石格子尺寸（大幅放大）
+    GEM_SIZE         = 70,   -- 宝石格子尺寸（进一步放大）
     GEM_GAP          = 1,    -- 宝石间距（石盘沟槽较窄）
-    BOARD_PADDING    = 32,   -- 棋盘内边距（匹配石盘边框装饰，约6.3%比例）
-    LEFT_COL_WIDTH   = "25%",
-    CENTER_COL_WIDTH = "50%",
-    RIGHT_COL_WIDTH  = "25%",
+    GEM_INSET        = 5,    -- 宝石图像内缩（每边留白，确保宝石在石盘格子内）
+    BOARD_PADDING    = 73,   -- 棋盘内边距（匹配石盘雕花边框）
+    LEFT_COL_WIDTH   = "18%",
+    CENTER_COL_WIDTH = "64%",
+    RIGHT_COL_WIDTH  = "18%",
     COMBO_FONT_SIZE  = 32,
     INFO_FONT_SIZE   = 14,
 }

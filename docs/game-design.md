@@ -650,30 +650,50 @@ Boss 战
 
 ### 9.1 模块拆分
 
-考虑到游戏复杂度（预计 2000+ 行），采用模块化架构:
+考虑到游戏复杂度（预计 2000+ 行），采用模块化架构。
+
+**架构范式：粒子驱动战斗结算**（详见 `particle-driven-combat.md`）：
+
+消除不直接改变数值，而是生成粒子飞向目标，粒子抵达才触发数值变更。
+核心模块：`ParticleSettlement`（调度中枢）、`CombatState`（数值真相源）。
 
 ```
 scripts/
-├── main.lua                 # 入口，场景切换
-├── Game/
-│   ├── Board.lua            # 三消棋盘逻辑（生成/消除/下落/特殊宝石）
-│   ├── Combat.lua           # 战斗管理（回合/伤害结算/敌人AI）
-│   ├── Gem.lua              # 宝石数据定义
-│   └── Animation.lua        # 消除/下落/连锁动画
+├── main.lua                          # 入口，场景切换
+├── Core/
+│   ├── EventBus.lua                  # 事件总线
+│   ├── AnimQueue.lua                 # 动画队列
+│   ├── GameState.lua                 # 全局状态
+│   └── Config.lua                    # 全局常量
+├── Match3/
+│   ├── Board.lua                     # 三消棋盘逻辑（生成/消除/下落/特殊宝石）
+│   ├── MatchSolver.lua               # 匹配检测
+│   ├── Gem.lua                       # 宝石数据定义
+│   ├── SpecialGem.lua                # 特殊宝石
+│   └── BoardInput.lua                # 棋盘输入
+├── Battle/
+│   ├── BattleSceneManager.lua        # 战斗流程控制（cascade loop）
+│   ├── BattleConfig.lua              # 战斗常量
+│   ├── ParticleSettlement.lua        # 粒子结算调度中枢（消除→粒子→结算）
+│   └── CombatState.lua               # 战斗数值层（HP/护盾/会心/充能/buff 唯一真相源）
+├── Animation/
+│   └── BoardAnimator.lua             # 消除/下落/连锁/粒子飞行动画
 ├── Rogue/
-│   ├── Map.lua              # 地图生成与路径
-│   ├── Rewards.lua          # 强化池与随机选择
-│   ├── Enemy.lua            # 敌人数据与行为
-│   └── Events.lua           # 随机事件
+│   ├── Map.lua                       # 地图生成与路径
+│   ├── Rewards.lua                   # 强化池与随机选择
+│   ├── Enemy.lua                     # 敌人数据与行为
+│   └── Events.lua                    # 随机事件
 ├── UI/
-│   ├── BattleUI.lua         # 战斗界面
-│   ├── MapUI.lua            # 地图界面
-│   ├── RewardUI.lua         # 奖励选择界面
-│   └── HUD.lua              # 通用 HUD（生命/金币等）
+│   ├── BattleScreen.lua              # 战斗界面（含粒子覆盖层）
+│   ├── BoardView.lua                 # 棋盘渲染
+│   ├── MapUI.lua                     # 地图界面
+│   ├── RewardUI.lua                  # 奖励选择界面
+│   └── HUD.lua                       # 通用 HUD（生命/金币等）
 └── Data/
-    ├── Upgrades.lua          # 强化数据表
-    ├── Enemies.lua           # 敌人数据表
-    └── Config.lua            # 全局配置
+    ├── GemTypes.lua                   # 宝石类型定义
+    ├── Upgrades.lua                   # 强化数据表
+    ├── Enemies.lua                    # 敌人数据表
+    └── Config.lua                     # 全局配置
 ```
 
 ### 9.2 实现优先级
@@ -692,7 +712,7 @@ scripts/
 
 ## 十、设计亮点
 
-1. **三消即战斗**: 不是"三消完了算伤害"，而是每次消除都有即时反馈，连锁时屏幕震动、伤害数字飞溅
+1. **三消即战斗**: 不是"三消完了算伤害"，而是宝石碎裂后能量粒子飞向目标、砸中瞬间触发数值变更，连锁时多波粒子在空中交错飞行，数值持续跳动
 2. **立绘演出**: 受伤阶段切换是核心卖点，增加战斗紧迫感和保护欲
 3. **Build 构筑**: 肉鸽的核心乐趣在于"这局我走什么流派" —— 红宝石灼烧流？蓝宝石坦克流？连锁流？
 4. **敌人意图可见**: 借鉴杀戮尖塔，让玩家"有信息地决策"而非盲猜

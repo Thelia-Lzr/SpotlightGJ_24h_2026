@@ -359,8 +359,8 @@ function BoardAnimator.playDrop(data)
             if w then
                 totalAnims = totalAnims + 1
                 local toX, toY = boardView_.getCellPosition(info.row, info.col)
-                local startY = toY + (info.spawnRow - 1) * Config.UI.GEM_SIZE
-                local offY = startY - toY  -- 负值（从上方）
+                local cellTotal = Config.UI.GEM_SIZE + Config.UI.GEM_GAP
+                local offY = (info.spawnRow - info.row) * cellTotal  -- 负值（从上方）
                 local distance = info.row - info.spawnRow
                 local enterDur = Config.ANIM.NEW_GEM_ENTER
                 local dropDur = math.min(distance * Config.ANIM.DROP_PER_CELL, Config.ANIM.DROP_MAX)
