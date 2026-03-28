@@ -31,20 +31,21 @@ scripts/
 │   ├── SpecialGem.lua                # 特殊宝石
 │   └── BoardInput.lua                # 棋盘输入
 ├── Battle/                           # 战斗系统
-│   ├── BattleManager.lua             # 战斗主循环
-│   ├── DamageResolver.lua            # 伤害结算
-│   ├── BuffSystem.lua                # Buff 管理
-│   ├── TurnExecutor.lua              # 回合执行
-│   └── BattleLog.lua                 # 战斗日志
+│   ├── BattleConfig.lua              # 战斗场景配置对象（P0）
+│   ├── BattleSceneManager.lua        # 战斗场景生成器（P0）
+│   ├── BattleManager.lua             # 战斗主循环（P1）
+│   ├── DamageResolver.lua            # 伤害结算（P1）
+│   ├── BuffSystem.lua                # Buff 管理（P2）
+│   ├── TurnExecutor.lua              # 回合执行（P1）
+│   └── BattleLog.lua                 # 战斗日志（P2）
 ├── Character/                        # 自机角色（每角色独立文件）
-│   ├── CharacterBase.lua             # 角色基类
-│   ├── Thelia.lua                    # Thelia
-│   └── Scarecrow.lua                 # Scarecrow（待技能设计）
-├── Enemy/                            # 敌人（每敌人独立文件）
-│   ├── EnemyBase.lua                 # 敌人基类
-│   ├── Slime.lua                     # 史莱姆
-│   ├── SkeletonArcher.lua            # 骷髅弓手
-│   └── StoneGolem.lua                # 石头魔像
+│   ├── CharacterBase.lua             # 自机基类（玩家操控）
+│   ├── Thelia.lua                    # Thelia（自机）
+│   └── （扩展：新自机角色在此添加，需先完成技能设计文档）
+├── Enemy/                            # 敌机角色（每敌机独立文件）
+│   ├── EnemyBase.lua                 # 敌机基类
+│   ├── Scarecrow.lua                 # 稻草人（敌机，测试用沙包）
+│   └── （扩展：新敌机角色在此添加，需先完成技能设计文档）
 ├── Roguelike/                        # 肉鸽系统
 │   ├── RunManager.lua                # Run 管理
 │   ├── EventPool.lua                 # 事件池
@@ -69,7 +70,12 @@ scripts/
     └── ChapterData.lua               # 章节数据
 ```
 
-**约束**: ~37 文件，每文件 < 1000 行（目标 250~400 行，上限 700 行）。
+**约束**: 每文件 < 1000 行（目标 250~400 行，上限 700 行）。
+
+> **角色分类说明**:
+> - **自机**（Character/）：玩家操控的角色，继承 `CharacterBase`。当前已有完整设计：Thelia。
+> - **敌机**（Enemy/）：对战中的敌方角色，继承 `EnemyBase`。当前已有完整设计：Scarecrow（测试沙包）。
+> - **原则**：仅实现拥有完整技能设计文档（`docs/character-design/{Name}/skills.md`）的角色。
 
 ### 音效资源目录
 
@@ -97,25 +103,137 @@ assets/audio/sfx/
 
 ---
 
-### P0 — 三消棋盘核心
+### P0 — 三消棋盘核心 + 战斗框架
 
-**目标**: 可操作的 7x7 棋盘，点击交换、匹配消除、下落填充、cascade 连锁、combo 显示。
+**目标**: 可操作的 7×7 棋盘（点击交换、匹配消除、下落填充、cascade 连锁、combo 显示），同时搭好战斗系统框架和场景生成器，为 P1 接入复杂战斗系统做好 hook 预留。
+
+> **P0 不实现的内容**（留给后续阶段）：
+> - 左栏自机立绘/属性/技能充能圈 → P1
+> - 右栏敌机立绘/属性/技能充能圈 → P1
+> - 纪念品栏 → P4
+> - 伤害结算/回合制/敌方行动 → P1
+> - 特殊宝石生成 → P3
 
 #### 程序任务
 
 | # | 任务 | 产出文件 | 说明 |
 |---|------|---------|------|
-| P0-01 | 项目入口与 UI 初始化 | `main.lua` | 基于 scaffold-2d.lua，UI.Init + 场景路由 |
+| P0-01 | 项目入口与 UI 初始化 | `main.lua` | 基于 scaffold-2d.lua，UI.Init + 场景路由（`SceneRouter`），启动时进入一个临时测试战斗 |
 | P0-02 | 事件总线 | `Core/EventBus.lua` | on/off/emit，模块间解耦通信 |
 | P0-03 | 动画队列 | `Core/AnimQueue.lua` | serial/parallel/delay/call/run |
-| P0-04 | 全局常量 | `Core/Config.lua` | 棋盘尺寸(7)、倍率表(3消x1.0/4消x1.7/5消x2.5/间接x0.6)、动画时长 |
-| P0-05 | 宝石数据定义 | `Match3/Gem.lua` + `Data/GemTypes.lua` | 5 种基础类型枚举、特殊标记、倍率查表、形态映射 |
-| P0-06 | 棋盘数据模型 | `Match3/Board.lua` | grid[7][7] 生成（无初始匹配）、填充、交换、查询 |
-| P0-07 | 匹配检测 | `Match3/MatchSolver.lua` | 横/竖 3+连检测、cascade 循环、combo 计数 |
-| P0-08 | 棋盘输入处理 | `Match3/BoardInput.lua` | 点击选中、相邻交换验证、无效交换反馈 |
-| P0-09 | 棋盘 UI 组件 | `UI/BoardView.lua` | 绝对定位宝石 widget、backgroundImage 显示宝石图片 |
-| P0-10 | 战斗界面骨架 | `UI/BattleScreen.lua` | 横屏三栏布局（左/中/右），P0 仅中栏棋盘 |
-| P0-11 | 棋盘动效 | `Animation/BoardAnimator.lua` | 交换(0.15s)、消除(高亮+缩放)、下落(重力加速)、combo文字 |
+| P0-04 | 全局常量 | `Core/Config.lua` | 棋盘尺寸(7)、倍率表(3消×1.0/4消×1.7/5消×2.5/间接×0.6)、动画时长、UI 尺寸常量 |
+| P0-05 | 宝石数据定义 | `Match3/Gem.lua` + `Data/GemTypes.lua` | 5 种基础类型枚举 + 敌机反制宝石（= 敌机 token）、特殊标记、倍率查表、形态映射（形态由 BattleConfig 中的自机/敌机决定） |
+| P0-06 | 棋盘数据模型 | `Match3/Board.lua` | grid[7][7] 生成（无初始匹配）、填充、交换、查询；消除后通过 EventBus 发射事件（`gems_matched`、`board_settled`） |
+| P0-07 | 匹配检测 | `Match3/MatchSolver.lua` | 横/竖 3+连检测、cascade 循环、combo 计数；检测结果包含每颗宝石的消除方式（3消/4消/5消/间接）供 P1 伤害结算使用 |
+| P0-08 | 棋盘输入处理 | `Match3/BoardInput.lua` | 点击选中、相邻交换验证、无效交换反馈；通过 EventBus 发射 `player_swap` 事件，预留 P1 由 BattleManager 控制输入锁定 |
+| P0-09 | **战斗场景配置对象** | `Battle/BattleConfig.lua` | 定义 `BattleConfig` 数据结构（见下方详细设计） |
+| P0-10 | **战斗场景生成器** | `Battle/BattleSceneManager.lua` | 接收 `BattleConfig` 对象，初始化战斗场景（创建棋盘、配置宝石形态、设置背景、预留左右栏插槽），提供 `enterBattle(config)` 入口 |
+| P0-11 | 战斗界面骨架 | `UI/BattleScreen.lua` | 横屏三栏 Flexbox 布局（见下方 UI 结构），左右栏为空占位容器预留 hook，中栏放棋盘 |
+| P0-12 | 棋盘 UI 组件 | `UI/BoardView.lua` | 绝对定位宝石 widget、backgroundImage 显示宝石图片、选中高亮；监听 EventBus 的棋盘事件驱动 UI 更新 |
+| P0-13 | 棋盘动效 | `Animation/BoardAnimator.lua` | 交换(0.15s)、消除(高亮+缩放)、下落(重力加速)、combo 文字；动效完成后通过 EventBus 发射 `anim_complete` 事件 |
+
+#### BattleConfig 数据结构设计
+
+`BattleConfig` 是战斗场景生成器的输入对象，封装了一场战斗所需的全部信息：
+
+```lua
+---@class BattleConfig
+---@field player table        -- 自机数据（CharacterBase 实例或数据表）
+---@field enemy table         -- 敌机数据（EnemyBase 实例或数据表）
+---@field environment table   -- 战斗环境配置
+---@field callbacks table     -- 战斗结束后回调
+
+-- 示例:
+local config = {
+    player = {
+        id = "Thelia",
+        -- P0 阶段仅用于确定宝石形态:
+        normal_attack_type = "physical",    -- 攻击宝石形态: 剑
+        charge_gem_shape   = "gear",        -- 充能宝石形态: 齿轮
+        -- P1+ 阶段填充:
+        -- stats = { HP=250, ATK=6, MAG=8, DEF=4, FOCUS=1.2 },
+        -- skills = { ... },
+        -- sprite = { ... },
+    },
+    enemy = {
+        id = "Scarecrow",
+        counter_gem_shape  = "straw_bundle", -- 反制宝石形态: 稻草束（= 敌机 token，使用 Scarecrow_token.png）
+        -- P1+ 阶段填充:
+        -- stats = { HP=math.huge, ATK=0 },
+        -- skills = { ... },
+        -- sprite = { ... },
+    },
+    environment = {
+        background = "image/background/forest_bg.png",  -- 背景图
+        chapter    = 1,                                  -- 当前章节
+        floor      = 1,                                  -- 当前层数
+        totalFloors = 12,                                -- 本章总层数
+    },
+    callbacks = {
+        onBattleEnd = function(result)
+            -- result.won: boolean
+            -- result.stats: { totalDamage, maxCombo, gemsCleared, ... }
+            -- P0 阶段: 打印结果
+            -- P4 阶段: 跳转到纪念品选择 / 失败界面
+        end,
+    },
+}
+```
+
+#### BattleSceneManager 职责
+
+```
+BattleSceneManager.enterBattle(config)
+  │
+  ├─ 1. 解析 config，提取宝石形态映射
+  │     → 攻击宝石形态 = config.player.normal_attack_type
+  │     → 充能宝石形态 = config.player.charge_gem_shape
+  │     → 反制宝石形态 = config.enemy.counter_gem_shape（= 敌机 token 图片）
+  │
+  ├─ 2. 初始化 Board（7×7，使用形态映射生成宝石）
+  │
+  ├─ 3. 创建 BattleScreen UI（三栏布局）
+  │     → 左栏: P0 空占位（预留 CharacterPanel hook）
+  │     → 中栏: BoardView + combo 指示 + 底部信息栏
+  │     → 右栏: P0 空占位（预留 EnemyPanel hook）
+  │     → 背景: config.environment.background
+  │
+  ├─ 4. 绑定 EventBus 事件链
+  │     → player_swap → Board.trySwap → MatchSolver.solve
+  │     → gems_matched → BoardAnimator.play → anim_complete
+  │     → board_settled → [P1: BattleManager.onTurnEnd]
+  │
+  └─ 5. 启动输入监听（BoardInput）
+```
+
+#### UI 布局结构（BattleScreen.lua）
+
+基于 game-design.md §8.1 的三栏设计：
+
+```
+BattleScreen (width=100%, height=100%, flexDirection="row")
+│
+├─ backgroundLayer (position="absolute", 背景图)
+│
+├─ relicBar (position="absolute", top, left)
+│   └─ P0: 隐藏 / P4: 纪念品图标列表
+│
+├─ leftColumn (width=25%, 自机区)
+│   └─ P0: 空容器，暴露 setCharacterPanel(widget) hook
+│   └─ P1: CharacterPanel（属性/血条/立绘/技能圈）
+│
+├─ centerColumn (width=50%, flexShrink=0, 棋盘区)
+│   ├─ comboDisplay (居中浮层)
+│   ├─ BoardView (7×7 棋盘)
+│   └─ bottomBar (章节信息 + 金币)
+│
+├─ rightColumn (width=25%, 敌机区)
+│   └─ P0: 空容器，暴露 setEnemyPanel(widget) hook
+│   └─ P1: EnemyPanel（属性/血条/立绘/技能圈）
+│
+└─ bottomInfoBar (position="absolute", bottom, center)
+    └─ "第 {chapter} 幕 · {name}    层 {floor}/{total}"
+```
 
 #### 音效接入
 
@@ -151,12 +269,26 @@ assets/audio/sfx/
 
 #### 验收标准
 
-- [ ] 7x7 棋盘正确显示，宝石使用 assets 图片
+**三消核心**:
+- [ ] 7×7 棋盘正确显示，宝石使用 assets 图片
 - [ ] 点击选中有视觉高亮
 - [ ] 相邻交换触发消除动画，非相邻/无法匹配的交换弹回
 - [ ] 消除后上方宝石下落填充
 - [ ] cascade 连锁自动触发
 - [ ] combo 文字正确弹出（x2/x3/x4/x5+）
+
+**战斗框架**:
+- [ ] `BattleConfig` 对象可正确构造，传入自机/敌机/环境数据
+- [ ] `BattleSceneManager.enterBattle(config)` 可成功初始化战斗并显示棋盘
+- [ ] 宝石形态由 BattleConfig 中的自机/敌机配置决定（攻击=剑/法杖、充能=角色专属、反制=敌方专属）
+- [ ] 背景图由 `config.environment.background` 控制
+- [ ] 底部信息栏正确显示章节/层数信息
+- [ ] BattleScreen 三栏布局正确，左右栏为空占位容器
+- [ ] 左栏暴露 `setCharacterPanel()` hook，右栏暴露 `setEnemyPanel()` hook
+- [ ] EventBus 事件链正确流转：`player_swap` → 匹配 → `gems_matched` → 动效 → `anim_complete` → `board_settled`
+- [ ] `board_settled` 事件预留供 P1 BattleManager 监听
+
+**音效 & 构建**:
 - [ ] 所有 P0 音效正确播放（音效文件就绪后）
 - [ ] MCP build 零错误
 
@@ -164,23 +296,28 @@ assets/audio/sfx/
 
 ### P1 — 战斗系统
 
-**目标**: 完整的玩家回合 -> 敌方回合循环，伤害/护盾结算。
+**目标**: 基于 P0 框架，填充左右栏（自机/敌机面板），接入完整的回合制战斗循环（伤害/护盾结算、敌方行动）。
+
+> **P1 基于 P0 框架的接入方式**:
+> - `BattleConfig` 补充完整的 `player.stats`/`enemy.stats`/`player.sprite`/`enemy.sprite` 字段
+> - `BattleSceneManager` 利用 `setCharacterPanel()`/`setEnemyPanel()` hook 插入左右栏面板
+> - `BattleManager` 监听 P0 的 `board_settled` 事件，接管回合流转
 
 #### 程序任务
 
 | # | 任务 | 产出文件 | 说明 |
 |---|------|---------|------|
 | P1-01 | 全局游戏状态 | `Core/GameState.lua` | 当前角色、章节、金币、纪念品 |
-| P1-02 | 角色基类 | `Character/CharacterBase.lua` | 属性、运行时状态、技能接口定义 |
-| P1-03 | Thelia 角色（基础） | `Character/Thelia.lua` | 属性数据 + 技能桩函数（P2 完善） |
-| P1-04 | 敌人基类 | `Enemy/EnemyBase.lua` | 属性、技能充能、doTurn |
-| P1-05 | 史莱姆敌人 | `Enemy/Slime.lua` | HP=15, ATK=3, 凝胶弹射(3回合) |
-| P1-06 | 敌人数据表 | `Data/EnemyData.lua` | 所有敌人的静态数据索引 |
-| P1-07 | 战斗管理器 | `Battle/BattleManager.lua` | 回合状态机: PLAYER_TURN->RESOLVING->ANIMATING->CHECK_CASCADE->ENEMY_TURN->CHECK_END |
-| P1-08 | 伤害结算器 | `Battle/DamageResolver.lua` | 逐颗计算(ATK/MAG x 倍率)、护盾优先扣除 |
-| P1-09 | 回合执行器 | `Battle/TurnExecutor.lua` | 敌方攻击->全技能充能+1->充满释放->充能归零 |
-| P1-10 | 角色面板 UI | `UI/CharacterPanel.lua` | 属性/血条/护盾条/立绘(固定阶段1)/技能充能圈(占位) |
-| P1-11 | 敌人面板 UI | `UI/EnemyPanel.lua` | 属性/血条/立绘/技能充能圈(充能进度可视) |
+| P1-02 | 自机基类 | `Character/CharacterBase.lua` | 自机属性、运行时状态、7 个技能接口定义 |
+| P1-03 | Thelia 自机（基础） | `Character/Thelia.lua` | 属性数据 + 技能桩函数（P2 完善），补充 BattleConfig.player 的完整字段 |
+| P1-04 | 敌机基类 | `Enemy/EnemyBase.lua` | 敌机属性、技能充能、doTurn |
+| P1-05 | 稻草人敌机 | `Enemy/Scarecrow.lua` | HP=∞, ATK=0,「摇摇晃晃」(3 回合充能，无效果)，补充 BattleConfig.enemy 的完整字段 |
+| P1-06 | 敌机数据表 | `Data/EnemyData.lua` | 所有敌机的静态数据索引 |
+| P1-07 | 战斗管理器 | `Battle/BattleManager.lua` | 监听 `board_settled` 事件，驱动回合状态机: PLAYER_TURN→RESOLVING→ANIMATING→CHECK_CASCADE→ENEMY_TURN→CHECK_END |
+| P1-08 | 伤害结算器 | `Battle/DamageResolver.lua` | 消费 MatchSolver 的逐颗消除结果(类型+消除方式)，乘以 ATK/MAG/DEF × 倍率，护盾优先扣除 |
+| P1-09 | 回合执行器 | `Battle/TurnExecutor.lua` | 敌方攻击→全技能充能+1→充满释放→充能归零 |
+| P1-10 | 自机面板 UI | `UI/CharacterPanel.lua` | 通过 `BattleScreen.setCharacterPanel()` 插入左栏：属性(§8.1.1)/血条/护盾条/立绘(固定阶段1)/技能充能圈占位(§8.1.3) |
+| P1-11 | 敌机面板 UI | `UI/EnemyPanel.lua` | 通过 `BattleScreen.setEnemyPanel()` 插入右栏：属性(§8.1.2)/血条/立绘/技能充能圈(§8.1.4，充能进度可视) |
 | P1-12 | 战斗动效 | `Animation/BattleAnimator.lua` | 伤害数字、受击抖动、血条变化、护盾生成/破碎 |
 
 #### 音效接入
@@ -199,10 +336,10 @@ assets/audio/sfx/
 | P1-S10 | E03 | `common/enemy/e03_skill_charge.ogg` | BattleAnimator | 敌人技能充能 +1 |
 | P1-S11 | E04 | `common/enemy/e04_skill_ready.ogg` | BattleAnimator | 技能差 1 格充满时警告 |
 | P1-S12 | E05 | `common/enemy/e05_skill_release.ogg` | BattleAnimator | 敌人技能释放 |
-| P1-S13 | TH-T01 | `characters/Thelia/token/th_t01_token_spawn.ogg` | BoardAnimator | Thelia 充能宝石在棋盘生成 |
-| P1-S14 | TH-T02 | `characters/Thelia/token/th_t02_token_match.ogg` | BoardAnimator | Thelia 充能宝石 3 消 |
-| P1-S15 | TH-T03 | `characters/Thelia/token/th_t03_token_match4.ogg` | BoardAnimator | Thelia 充能宝石 4 消 |
-| P1-S16 | TH-T04 | `characters/Thelia/token/th_t04_token_match5.ogg` | BoardAnimator | Thelia 充能宝石 5 消 |
+| P1-S13 | TH-T01 | `characters/Thelia/token/th_t01_token_spawn.ogg` | BoardAnimator | Thelia（自机）充能宝石在棋盘生成 |
+| P1-S14 | TH-T02 | `characters/Thelia/token/th_t02_token_match.ogg` | BoardAnimator | Thelia（自机）充能宝石 3 消 |
+| P1-S15 | TH-T03 | `characters/Thelia/token/th_t03_token_match4.ogg` | BoardAnimator | Thelia（自机）充能宝石 4 消 |
+| P1-S16 | TH-T04 | `characters/Thelia/token/th_t04_token_match5.ogg` | BoardAnimator | Thelia（自机）充能宝石 5 消 |
 
 #### 动效参数
 
@@ -222,13 +359,15 @@ assets/audio/sfx/
 
 #### 验收标准
 
-- [ ] 消除攻击宝石 -> 敌人血条减少 + 伤害数字弹出
-- [ ] 消除防御宝石 -> 获得护盾 + 护盾条显示
-- [ ] 敌方回合：普通攻击 -> 玩家扣血（先扣护盾）
-- [ ] 敌方技能充能可视，充满自动释放
-- [ ] HP <= 0 时战斗结束（胜利/失败判定）
-- [ ] 角色面板显示属性/血条/护盾/立绘
-- [ ] 充能宝石使用 Thelia token 素材
+- [ ] 消除攻击宝石 -> 敌机血条减少 + 伤害数字弹出（稻草人 HP=∞，血条不动但数字正常弹出）
+- [ ] 消除防御宝石 -> 自机获得护盾 + 护盾条显示
+- [ ] 敌机回合：稻草人普通攻击造成 0 伤害（流程正常执行）
+- [ ] 敌机技能充能可视，「摇摇晃晃」3 回合充满自动释放（无效果）
+- [ ] HP <= 0 时战斗结束（稻草人不会被击败，用于测试机制流畅度）
+- [ ] 自机面板显示属性/血条/护盾/立绘
+- [ ] 敌机面板显示属性/血条/立绘/技能充能圈
+- [ ] 自机充能宝石使用 Thelia token 素材
+- [ ] 敌机反制宝石使用稻草人 Scarecrow_token 素材
 - [ ] 所有 P1 音效正确接入
 - [ ] MCP build 零错误
 
@@ -431,34 +570,33 @@ assets/audio/sfx/
 
 ---
 
-### P5 — 更多敌人 + 体验打磨
+### P5 — 体验打磨 + 扩展预留
 
-**目标**: 丰富内容，完善体验，补全全部通用动效。
+**目标**: 完善视觉体验，补全通用动效，为后续敌机/自机扩展预留接口。
 
 #### 程序任务
 
 | # | 任务 | 产出文件 | 说明 |
 |---|------|---------|------|
-| P5-01 | 骷髅弓手 | `Enemy/SkeletonArcher.lua` | HP=20, ATK=5, 骨箭齐射(2回合, 12伤害无视3护盾) |
-| P5-02 | 石头魔像 | `Enemy/StoneGolem.lua` | HP=40, ATK=4, 大地震颤(4回合, 20伤害+3颗石块) |
-| P5-03 | 更多纪念品 | `Roguelike/RelicData.lua` | 补充各分类纪念品至 15+ 种 |
-| P5-04 | 背景视差 | `UI/BattleScreen.lua` | 鼠标位移驱动背景 +/-15px 微动 |
-| P5-05 | 氛围粒子 | `Animation/UIAnimator.lua` | 背景浮动粒子(丛林=落叶, 湖泊=光点) |
-| P5-06 | 低血量警示 | `UI/CharacterPanel.lua` | HP<30% 血条闪烁 + 屏幕边缘红色渐晕 |
-| P5-07 | 会心指示器 UI | `UI/CharacterPanel.lua` | 5 段菱形指示器 + 阈值高亮 |
-| P5-08 | 纪念品栏 UI | `UI/BattleScreen.lua` | 左上角图标栏 + 悬停浮窗 + 触发高亮 |
-| P5-09 | 战斗统计 | `UI/BattleScreen.lua` | 失败后显示本局统计(总伤害/最大combo/消除数) |
-| P5-10 | 完整 3 章流程 | `Data/ChapterData.lua` | 3 章完整事件池 + Boss 配置 |
+| P5-01 | 更多纪念品 | `Roguelike/RelicData.lua` | 补充各分类纪念品至 15+ 种 |
+| P5-02 | 背景视差 | `UI/BattleScreen.lua` | 鼠标位移驱动背景 +/-15px 微动 |
+| P5-03 | 氛围粒子 | `Animation/UIAnimator.lua` | 背景浮动粒子(丛林=落叶, 湖泊=光点) |
+| P5-04 | 低血量警示 | `UI/CharacterPanel.lua` | 自机 HP<30% 血条闪烁 + 屏幕边缘红色渐晕 |
+| P5-05 | 会心指示器 UI | `UI/CharacterPanel.lua` | 5 段菱形指示器 + 阈值高亮 |
+| P5-06 | 纪念品栏 UI | `UI/BattleScreen.lua` | 左上角图标栏 + 悬停浮窗 + 触发高亮 |
+| P5-07 | 战斗统计 | `UI/BattleScreen.lua` | 失败后显示本局统计(总伤害/最大combo/消除数) |
+| P5-08 | 完整 3 章流程 | `Data/ChapterData.lua` | 3 章完整事件池 + Boss 配置（Boss 敌机待设计文档完成后实现） |
+
+> **扩展预留**：新敌机（如骷髅弓手、石头魔像等）和新自机（如 Aqua 等）需先完成对应的 `docs/character-design/{Name}/skills.md` 设计文档，再添加实现文件到 `Enemy/` 或 `Character/` 目录。
 
 #### 验收标准
 
-- [ ] 骷髅弓手、石头魔像行为正确
 - [ ] 15+ 种纪念品效果均正确生效
 - [ ] 背景有视差微动效果
 - [ ] 低血量有视觉警示
 - [ ] 会心指示器正确显示并在阈值时高亮
 - [ ] 战斗失败后显示统计数据
-- [ ] 完整 3 章可通关（或死亡）
+- [ ] 完整 3 章可通关（稻草人作为敌机，不会被击败，测试全流程流畅度）
 - [ ] MCP build 零错误
 
 ---
@@ -546,10 +684,14 @@ assets/audio/sfx/
 
 ### 待设计角色音效
 
-| 角色 | 编号范围 | 状态 | 音色方向 |
-|------|---------|------|---------|
-| Aqua | AQ-T01~T04, AQ-S01~Sxx | 待技能设计 | 水流/海洋/气泡/贝壳 |
-| Scarecrow | SC-T01~T04, SC-S01~Sxx | 待技能设计 | 田野/稻草/风声/木质 |
+> 以下角色尚无完整技能设计文档，音效随设计文档完成后补充。
+
+| 角色 | 分类 | 编号范围 | 状态 | 音色方向 |
+|------|------|---------|------|---------|
+| Aqua | 自机（待定） | AQ-T01~T04, AQ-S01~Sxx | 待技能设计文档 | 水流/海洋/气泡/贝壳 |
+| 其他敌机 | 敌机 | 待定 | 待技能设计文档 | 待定 |
+
+> **注意**: 稻草人（Scarecrow）作为测试用敌机，ATK=0 且 HP=∞，其回合动作无实际效果。正式敌机（如 Boss）需独立设计文档。
 
 ---
 
@@ -572,8 +714,8 @@ assets/audio/sfx/
 | 单文件行数 | < 1000 行（目标 250~400，上限 700） |
 | 模块通信 | 通过 EventBus，禁止模块间直接依赖 |
 | 动效-逻辑分离 | 逻辑层计算数据 -> emit 事件 -> Animator 播放动效 -> 回调通知逻辑继续 |
-| 角色扩展 | 继承 CharacterBase，实现 7 个必要方法 |
-| 敌人扩展 | 继承 EnemyBase，实现 getData/doTurn/onCounterMatched |
+| 自机扩展 | 继承 CharacterBase，实现 7 个必要方法，需先完成 `docs/character-design/{Name}/skills.md` |
+| 敌机扩展 | 继承 EnemyBase，实现 getData/doTurn/onCounterMatched，需先完成 `docs/character-design/{Name}/skills.md` |
 | 纪念品扩展 | 数据驱动 hooks，无需修改战斗代码 |
 | 音效播放 | 通过 Animator 层统一播放，不在逻辑层直接调用 |
 | 资源路径 | 省略 `assets/` 前缀 |

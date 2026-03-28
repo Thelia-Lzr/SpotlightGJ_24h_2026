@@ -18,10 +18,10 @@
 |------|------|------|---------|
 | Phase 1 | 棋盘核心 + Thelia Token | 11 | 三消手感 + 角色辨识度 |
 | Phase 2 | 战斗伤害 + Combo 连锁 | 12 | 打击反馈 + 连锁爽快感 |
-| Phase 3 | 特殊宝石 + Thelia 技能 | 20 | 策略深度 + 角色技能演出 |
+| Phase 3 | 特殊宝石 + Thelia 技能 + Scarecrow 全部 | 27 | 策略深度 + 角色技能演出 + 稻草人 |
 | Phase 4 | 敌方行动 + 立绘/会心 | 11 | 对手威胁感 + 状态反馈 |
 | Phase 5 | 肉鸽地图 + UI | 13 | 探索氛围 + 界面完整性 |
-| Phase 6 | Aqua / Scarecrow 专属 | 待定 | 新角色上线时补充 |
+| Phase 6 | Aqua 专属 | 待定 | 新角色上线时补充 |
 
 ---
 
@@ -101,11 +101,11 @@
 
 ---
 
-## Phase 3: 特殊宝石 + Thelia 技能
+## Phase 3: 特殊宝石 + Thelia 技能 + Scarecrow 全部
 
-> **目标**: 补齐策略性操作的音效反馈（特殊宝石的生成与触发），以及 Thelia 的完整技能音效演出。
+> **目标**: 补齐策略性操作的音效反馈（特殊宝石的生成与触发），Thelia 的完整技能音效演出，以及 Scarecrow 的全部专属音效（token + 技能）。
 >
-> **验收标准**: 特殊宝石生成→触发有"蓄力→释放"的听觉节奏；技能音效与 Thelia 的科技主题一致。
+> **验收标准**: 特殊宝石生成→触发有"蓄力→释放"的听觉节奏；技能音效与 Thelia 的科技主题一致；Scarecrow 音效偏田野/诙谐，与正式敌人形成对比。
 
 ### 批次 3-1: 特殊宝石（6 个）
 
@@ -147,6 +147,23 @@
 | TH-S13 | `th_s13_abyss_tide_destroy.ogg` | Water wave spreading across surface destroying crystals, splashing cascade with rapid crystal cracking sounds, washing destruction | ~1.0s | 水波冲刷碎裂 |
 | TH-S14 | `th_s14_abyss_tide_refresh.ogg` | Gentle rain of crystals falling into place, rapid light tinkling drops landing in sequence, refreshing cascade of tiny chimes | ~1.0s | 雨滴般刷新 |
 
+### 批次 3-5: Scarecrow Token — 反制宝石/稻草束（4 个）
+
+| 编号 | 文件名 | prompt (English) | 时长 | 备注 |
+|------|--------|-----------------|------|------|
+| SC-T01 | `sc_t01_token_spawn.ogg` | Handful of dry straw falling on wooden surface, light rustling hay landing with faint breeze, gentle and harmless | ~0.5s | 稻草落地，轻飘无害 |
+| SC-T02 | `sc_t02_token_match.ogg` | Dry straw bundle being pulled apart, crispy grass stalks snapping and scattering, light natural crumbling | ~0.5s | 稻草拆散，干燥细碎 |
+| SC-T03 | `sc_t03_token_match4.ogg` | Multiple straw bundles swept by autumn wind, rustling dry leaves and hay swirling, breezy field atmosphere | ~0.5s | 秋风卷草，田野感 |
+| SC-T04 | `sc_t04_token_match5.ogg` | Large amount of straw scattering in wind with a distant crow cawing once, dry hay flying everywhere, countryside autumn ambience | ~1.0s | 大量稻草飞散+远处乌鸦叫 |
+
+### 批次 3-6: Scarecrow 技能「摇摇晃晃」（3 个）
+
+| 编号 | 文件名 | prompt (English) | 时长 | 备注 |
+|------|--------|-----------------|------|------|
+| SC-S01 | `sc_s01_wobble_charge.ogg` | Old wooden pole creaking slightly with straw rustling, gentle rocking scarecrow sound, mild wind blowing through hay | ~0.5s | 木桩嘎吱+稻草沙沙 |
+| SC-S02 | `sc_s02_wobble_ready.ogg` | Rhythmic wooden creaking getting louder, unstable scarecrow wobbling on its pole, comical teetering about to fall but not falling, looping | ~3.0s | 循环嘎吱摇晃，像要倒没倒 |
+| SC-S03 | `sc_s03_wobble_release.ogg` | Intense rapid wooden creaking and straw flapping building up, then sudden complete silence for a beat, followed by a single distant crow caw, anticlimactic comedic nothing-happened ending | ~1.5s | 剧烈摇晃→突然寂静→乌鸦叫，喜剧落空感 |
+
 ### Phase 3 验收检查
 
 - [ ] G01/G03/G05 三种"生成"音各有特色（电子/华丽/沉闷）
@@ -156,6 +173,10 @@
 - [ ] TH-S06 和 TH-S10 作为循环音效，循环点自然
 - [ ] TH-S07（共振引爆）有"蓄力→爆发"的节奏转折
 - [ ] TH-S11→S12→S13→S14 大绝演出序列，1.8s 内音效链条流畅、情绪从压迫到释放到平静
+- [ ] SC-T01~T04 与 B04~B06（通用消除）和 TH-T01~T04（Thelia Token）音色有明显区分（自然/田野 vs 水晶/电子）
+- [ ] SC-T01~T04 无威胁感，消除时不会误导玩家以为有反制效果
+- [ ] SC-S03 释放结尾有"什么也没发生"的喜剧落空感
+- [ ] SC-S02 循环音效循环点自然
 
 ---
 
@@ -242,7 +263,8 @@
 
 ## Phase 6: 新角色专属音效（待定）
 
-> 当 Aqua / Scarecrow 的技能设计完成后，按以下流程补充。
+> 当 Aqua 的技能设计完成后，按以下流程补充。
+> Scarecrow 已在 Phase 3 中完成。
 
 ### 6.1 Aqua（蓝发水族风）
 
@@ -256,19 +278,6 @@
 | 6-1b | Aqua 调整技能 | 2~4 |
 | 6-1c | Aqua 战技 | 3~5 |
 | 6-1d | Aqua 大绝 | 4~6 |
-
-### 6.2 Scarecrow（稻草人）
-
-**前置条件**: Scarecrow 技能设计完成
-
-**音色基调**: 田野/自然。稻草摩擦、风声、乌鸦叫、木质碰撞、秋叶沙沙。
-
-| 批次 | 内容 | 数量 |
-|------|------|------|
-| 6-2a | Scarecrow Token (SC-T01~T04) | 4 |
-| 6-2b | Scarecrow 调整技能 | 2~4 |
-| 6-2c | Scarecrow 战技 | 3~5 |
-| 6-2d | Scarecrow 大绝 | 4~6 |
 
 ---
 
@@ -299,9 +308,9 @@
 | 阶段 | 状态 | 完成数 / 总数 | 备注 |
 |------|------|-------------|------|
 | Phase 1 | **已完成** | 11 / 11 | 棋盘 7 + Token 4 |
-| Phase 2 | 待执行 | 0 / 12 | |
-| Phase 3 | 待执行 | 0 / 20 | |
+| Phase 2 | **已完成** | 12 / 12 | 战斗伤害 8 + Combo 4 |
+| Phase 3 | **已完成** | 27 / 27 | 特殊宝石 6 + Thelia 技能 14 + Scarecrow 全部 7 |
 | Phase 4 | 待执行 | 0 / 11 | |
 | Phase 5 | 待执行 | 0 / 13 | |
-| Phase 6 | 阻塞 | 0 / 待定 | 等待角色技能设计 |
-| **总计** | | **11 / 67+** | |
+| Phase 6 | 阻塞 | 0 / 待定 | 等待 Aqua 技能设计 |
+| **总计** | | **50 / 74+** | |
