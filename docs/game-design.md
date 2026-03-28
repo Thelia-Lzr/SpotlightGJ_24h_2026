@@ -652,10 +652,10 @@ Boss 战
 
 考虑到游戏复杂度（预计 2000+ 行），采用模块化架构。
 
-**架构范式：粒子驱动战斗结算**（详见 `particle-driven-combat.md`）：
+**架构范式：实时结算 + 跳字特效**（详见 `particle-driven-combat.md` v0.3）：
 
-消除不直接改变数值，而是生成粒子飞向目标，粒子抵达才触发数值变更。
-核心模块：`ParticleSettlement`（调度中枢）、`CombatState`（数值真相源）。
+消除后立即同步结算数值变更，通过跳字（浮动数字）特效反馈属性变化。
+核心模块：`Settlement`（同步结算）、`CombatState`（数值真相源）、`BattleAnimator`（跳字特效）。
 
 ```
 scripts/
@@ -674,17 +674,17 @@ scripts/
 ├── Battle/
 │   ├── BattleSceneManager.lua        # 战斗流程控制（cascade loop）
 │   ├── BattleConfig.lua              # 战斗常量
-│   ├── ParticleSettlement.lua        # 粒子结算调度中枢（消除→粒子→结算）
+│   ├── Settlement.lua                # 实时结算（消除→同步结算→跳字）
 │   └── CombatState.lua               # 战斗数值层（HP/护盾/会心/充能/buff 唯一真相源）
 ├── Animation/
-│   └── BoardAnimator.lua             # 消除/下落/连锁/粒子飞行动画
+│   └── BoardAnimator.lua             # 消除/下落/连锁动画
 ├── Rogue/
 │   ├── Map.lua                       # 地图生成与路径
 │   ├── Rewards.lua                   # 强化池与随机选择
 │   ├── Enemy.lua                     # 敌人数据与行为
 │   └── Events.lua                    # 随机事件
 ├── UI/
-│   ├── BattleScreen.lua              # 战斗界面（含粒子覆盖层）
+│   ├── BattleScreen.lua              # 战斗界面（含跳字覆盖层）
 │   ├── BoardView.lua                 # 棋盘渲染
 │   ├── MapUI.lua                     # 地图界面
 │   ├── RewardUI.lua                  # 奖励选择界面
@@ -712,7 +712,7 @@ scripts/
 
 ## 十、设计亮点
 
-1. **三消即战斗**: 不是"三消完了算伤害"，而是宝石碎裂后能量粒子飞向目标、砸中瞬间触发数值变更，连锁时多波粒子在空中交错飞行，数值持续跳动
+1. **三消即战斗**: 不是"三消完了算伤害"，而是每次消除立即结算效果，屏幕上对应属性的浮动数字实时弹出跳动，连锁时多波数值持续叠加，视觉反馈紧密对应操作
 2. **立绘演出**: 受伤阶段切换是核心卖点，增加战斗紧迫感和保护欲
 3. **Build 构筑**: 肉鸽的核心乐趣在于"这局我走什么流派" —— 红宝石灼烧流？蓝宝石坦克流？连锁流？
 4. **敌人意图可见**: 借鉴杀戮尖塔，让玩家"有信息地决策"而非盲猜

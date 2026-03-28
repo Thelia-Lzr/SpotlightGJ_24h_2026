@@ -25,6 +25,9 @@ function Gem.new(gemType, row, col)
     self.col = col
     self.markedForRemoval = false
     self.clearMethod = nil  -- 消除方式，结算时使用
+    self.stripeDirection = nil  -- "horizontal" | "vertical"（仅条纹宝石）
+    self.pendingSpecial = nil          -- 待合成的特殊类型（合成特效播放前暂存）
+    self.pendingStripeDirection = nil   -- 待合成的条纹方向
     return self
 end
 

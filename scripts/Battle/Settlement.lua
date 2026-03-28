@@ -1,0 +1,277 @@
+-- ============================================================================
+-- Battle/Settlement.lua - 实时结算调度中枢
+-- 实时结算架构核心：gems_removed → 立即计算 → CombatState.apply → 跳字
+-- 事件流：gems_removed → settle → CombatState.apply → combat_value_changed
+--         → BattleAnimator(跳字) → wave_settled
+-- ============================================================================
+
+local Config   = require("Core.Config")
+local EventBus = require("Core.EventBus")
+local GemTypes = require("Data.GemTypes")
+
+local Settlement = {}
+Settlement.__index = Settlement
+
+-- clearMethod → matchLength 映射（用于查 Config 倍率表）
+local CLEAR_TO_LENGTH = {
+    [GemTypes.CLEAR_MATCH3]   = 3,
+    [GemTypes.CLEAR_MATCH4]   = 4,
+    [GemTypes.CLEAR_MATCH5]   = 5,
+    [GemTypes.CLEAR_INDIRECT] = nil,  -- 间接消除用固定倍率
+}
+
+--- 创建 Settlement 实例
+---@param combatState table CombatState 实例
+---@param battleConfig table|nil BattleConfig 对象（提供角色属性）
+---@return table
+function Settlement.new(combatState, battleConfig)
+    local self = setmetatable({}, Settlement)
+    self.combatState_ = combatState
+    self.battleEnded_ = false
+
+    -- P2: 角色实例和 BuffSystem 引用（由 main.lua 注入）
+    self.playerInstance_ = nil
+    self.buffSystem_ = nil
+
+    -- 缓存角色属性
+    if battleConfig then
+        local pStats = battleConfig.player and battleConfig.player.stats or {}
+        self.playerATK_  = pStats.ATK or 6
+        self.playerMAG_  = pStats.MAG or 8
+        self.playerDEF_  = pStats.DEF or 4
+        self.playerFOCUS_ = pStats.FOCUS or 1.2
+        self.atkType_    = battleConfig.player.normal_attack_type or "physical"
+    else
+        self.playerATK_  = 6
+        self.playerMAG_  = 8
+        self.playerDEF_  = 4
+        self.playerFOCUS_ = 1.2
+        self.atkType_    = "physical"
+    end
+
+    self:bindEvents_()
+
+    print("[Settlement] Initialized (real-time settlement)")
+    return self
+end
+
+--- 销毁
+function Settlement:destroy()
+    self:unbindEvents_()
+end
+
+--- 注入 P2 引用（playerInstance + buffSystem）
+---@param playerInstance table CharacterBase 实例
+---@param buffSystem table BuffSystem 实例
+function Settlement:setP2References(playerInstance, buffSystem)
+    self.playerInstance_ = playerInstance
+    self.buffSystem_ = buffSystem
+    print("[Settlement] P2 references injected")
+end
+
+-- ============================================================================
+-- 事件绑定
+-- ============================================================================
+
+function Settlement:bindEvents_()
+    self.onGemsRemoved_ = function(data)
+        self:settle(data.matchedGems, data.combo)
+    end
+    EventBus.on("gems_removed", self.onGemsRemoved_)
+end
+
+function Settlement:unbindEvents_()
+    if self.onGemsRemoved_ then
+        EventBus.off("gems_removed", self.onGemsRemoved_)
+    end
+end
+
+-- ============================================================================
+-- 核心结算
+-- ============================================================================
+
+--- 接收消除数据，立即计算并结算所有效果
+---@param matchedGems table gemId → { row, col, type, clearMethod }
+---@param combo number 当前 combo 数
+function Settlement:settle(matchedGems, combo)
+    if self.battleEnded_ then return end
+
+    -- P2: 预扫描 CRITICAL 宝石，计算 sum 和 clearCount
+    local critGroups = {}  -- clearMethod → count
+    local critTotalCount = 0
+    for _, info in pairs(matchedGems) do
+        if info.type == GemTypes.CRITICAL then
+            local cm = info.clearMethod
+            critGroups[cm] = (critGroups[cm] or 0) + 1
+            critTotalCount = critTotalCount + 1
+        end
+    end
+
+    -- P2: 检查纳米机械 buff 是否激活
+    local nanoActive = self.buffSystem_ and self.buffSystem_:hasBuff("player", "nanomachine")
+    local gemCount = 0
+
+    -- 逐颗宝石结算
+    for _, info in pairs(matchedGems) do
+        gemCount = gemCount + 1
+        local value = self:calculateGemValue_(info.type, info.clearMethod)
+        self:applyEffect_(info.type, value, info.clearMethod)
+    end
+
+    -- P2: 纳米机械附加伤害（每颗宝石 +1，合计一次性 applyDamage）
+    if nanoActive and gemCount > 0 then
+        self.combatState_:applyDamage("enemy", gemCount, "nanomachine")
+        print(string.format("[Settlement] Nanomachine bonus: %d damage", gemCount))
+    end
+
+    -- P2: 调整宝石回调（纳米修复）
+    if critTotalCount > 0 then
+        -- 计算 critSum = Σ floor(count × multiplier) per clearMethod group
+        local critSum = 0
+        for cm, count in pairs(critGroups) do
+            local matchLen = CLEAR_TO_LENGTH[cm]
+            local multiplier = matchLen and (Config.MATCH_MULTIPLIER[matchLen] or 1.0)
+                or Config.INDIRECT_MULTIPLIER
+            critSum = critSum + math.floor(count * multiplier)
+        end
+        self:fireAdjustCallback_(critSum, critTotalCount)
+    end
+
+    -- combo > 2 时大绝充能 +1
+    if combo > 2 then
+        print(string.format("[Settlement] Combo %d > 2, granting ultCharge +1", combo))
+        self.combatState_:apply("player", "ultCharge", 1, "combo_bonus_" .. combo)
+    end
+
+    -- 检查战斗结束
+    self:checkBattleEnd_()
+
+    -- 通知 cascade 继续
+    if not self.battleEnded_ then
+        EventBus.emit("wave_settled", { combo = combo })
+    end
+
+    print(string.format("[Settlement] Settled %d gems (combo=%d, critGems=%d, nano=%s)",
+        gemCount, combo, critTotalCount, tostring(nanoActive)))
+end
+
+--- 根据宝石类型应用效果到 CombatState
+---@param gemType string 宝石类型
+---@param value number 计算后的数值
+---@param clearMethod string 消除方式
+function Settlement:applyEffect_(gemType, value, clearMethod)
+    local source = gemType .. "_" .. (clearMethod or "?")
+
+    if gemType == GemTypes.ATTACK then
+        -- 攻击 → 对敌方造成伤害（先扣盾再扣血）
+        self.combatState_:applyDamage("enemy", value, "attack_" .. (clearMethod or "?"))
+
+    elseif gemType == GemTypes.DEFENSE then
+        -- 防御 → 加己方护盾
+        self.combatState_:apply("player", "shield", value, "defense_" .. (clearMethod or "?"))
+
+    elseif gemType == GemTypes.CRITICAL then
+        -- 会心 → 加己方会心值
+        self.combatState_:apply("player", "critical", value, "critical_" .. (clearMethod or "?"))
+
+    elseif gemType == GemTypes.ENEMY_TOKEN then
+        -- 敌怪 token → 对敌方造成伤害
+        self.combatState_:applyDamage("enemy", value, "enemy_token_" .. (clearMethod or "?"))
+
+    elseif gemType == GemTypes.PLAYER_TOKEN then
+        -- 己方 token → 加己方充能
+        self.combatState_:apply("player", "charge", value, "player_token_" .. (clearMethod or "?"))
+
+    else
+        self.combatState_:applyDamage("enemy", value, "unknown_" .. (clearMethod or "?"))
+    end
+end
+
+-- ============================================================================
+-- 辅助函数
+-- ============================================================================
+
+--- P2: 所有 CRITICAL 宝石结算完毕后，调用 playerInstance 的 onAdjustGemCleared
+---@param critSum number 会心总值
+---@param critClearCount number 会心宝石颗数
+function Settlement:fireAdjustCallback_(critSum, critClearCount)
+    if not self.playerInstance_ then
+        print(string.format("[Settlement] No playerInstance, skip onAdjustGemCleared (sum=%d, count=%d)",
+            critSum, critClearCount))
+        return
+    end
+
+    print(string.format("[Settlement] fireAdjustCallback_: sum=%d, clearCount=%d", critSum, critClearCount))
+    self.playerInstance_:onAdjustGemCleared(critSum, critClearCount, self.combatState_)
+end
+
+--- 检查战斗是否结束
+function Settlement:checkBattleEnd_()
+    if self.battleEnded_ then return end
+
+    local eValues = self.combatState_:getEnemy()
+    if eValues.hp <= 0 then
+        self.battleEnded_ = true
+        print("[Settlement] Enemy HP <= 0, battle won!")
+        EventBus.emit("battle_end", { won = true })
+        return
+    end
+
+    local pValues = self.combatState_:getPlayer()
+    if pValues.hp <= 0 then
+        self.battleEnded_ = true
+        print("[Settlement] Player HP <= 0, battle lost!")
+        EventBus.emit("battle_end", { won = false })
+        return
+    end
+end
+
+--- 计算单颗宝石的结算数值
+---@param gemType string 宝石类型
+---@param clearMethod string 消除方式
+---@return number 数值（正数）
+function Settlement:calculateGemValue_(gemType, clearMethod)
+    local matchLen = CLEAR_TO_LENGTH[clearMethod]
+
+    if gemType == GemTypes.ATTACK then
+        local baseStat = (self.atkType_ == "physical") and self.playerATK_ or self.playerMAG_
+        if matchLen then
+            return baseStat * (Config.MATCH_MULTIPLIER[matchLen] or 1.0)
+        else
+            return baseStat * Config.INDIRECT_MULTIPLIER
+        end
+
+    elseif gemType == GemTypes.DEFENSE then
+        if matchLen then
+            return self.playerDEF_ * (Config.DEF_MULTIPLIER[matchLen] or 1.0)
+        else
+            return self.playerDEF_ * Config.INDIRECT_MULTIPLIER
+        end
+
+    elseif gemType == GemTypes.CRITICAL then
+        -- 会心宝石每颗提供 FOCUS 点会心值（不乘倍率，线性累积）
+        return self.playerFOCUS_
+
+    elseif gemType == GemTypes.ENEMY_TOKEN then
+        local baseStat = (self.atkType_ == "physical") and self.playerATK_ or self.playerMAG_
+        local baseVal = baseStat * 0.3
+        if matchLen then
+            return baseVal * (Config.MATCH_MULTIPLIER[matchLen] or 1.0)
+        else
+            return baseVal * Config.INDIRECT_MULTIPLIER
+        end
+
+    elseif gemType == GemTypes.PLAYER_TOKEN then
+        local baseVal = 5
+        if matchLen then
+            return baseVal * (Config.MATCH_MULTIPLIER[matchLen] or 1.0)
+        else
+            return baseVal * Config.INDIRECT_MULTIPLIER
+        end
+
+    else
+        return 1.0
+    end
+end
+
+return Settlement

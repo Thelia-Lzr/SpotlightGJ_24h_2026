@@ -18,9 +18,16 @@ local rightColumn_ = nil
 ---@type table|nil
 local comboLabel_ = nil
 ---@type table|nil
+local comboShakeWrap_ = nil
+---@type table|nil
 local infoLabel_ = nil
 ---@type table|nil
 local boardContainer_ = nil
+---@type table|nil
+local turnBanner_ = nil
+---@type table|nil
+local turnBannerLabel_ = nil
+
 
 --- 创建战斗界面
 ---@param battleConfig table BattleConfig
@@ -74,19 +81,26 @@ function BattleScreen.create(battleConfig, boardWidget)
                 alignItems = "center",
                 pointerEvents = "box-none",
                 children = {
-                    -- Combo 显示（浮层）
-                    UI.Label {
-                        id = "comboLabel",
-                        text = "",
-                        fontSize = Config.UI.COMBO_FONT_SIZE,
-                        fontColor = { 255, 220, 50, 255 },
+                    -- Combo 显示（浮层）—— shakeWrap 控制位移抖动，内部 label 控制缩放
+                    UI.Panel {
+                        id = "comboShakeWrap",
                         position = "absolute",
                         top = 20,
                         left = 0,
                         right = 0,
-                        textAlign = "center",
                         pointerEvents = "none",
                         visible = false,
+                        alignItems = "center",
+                        children = {
+                            UI.Label {
+                                id = "comboLabel",
+                                text = "",
+                                fontSize = Config.UI.COMBO_FONT_SIZE,
+                                fontColor = { 255, 220, 50, 255 },
+                                textAlign = "center",
+                                pointerEvents = "none",
+                            },
+                        },
                     },
 
                     -- 棋盘容器
@@ -139,18 +153,55 @@ function BattleScreen.create(battleConfig, boardWidget)
                     },
                 },
             },
+
         },
     }
 
+    -- 回合提示 Banner（绝对定位，居中叠加）
+    turnBanner_ = UI.Panel {
+        id = "turnBanner",
+        position = "absolute",
+        top = 0, left = 0, right = 0, bottom = 0,
+        justifyContent = "center",
+        alignItems = "center",
+        pointerEvents = "none",
+        visible = false,
+        children = {
+            UI.Panel {
+                id = "turnBannerBg",
+                paddingLeft = 40,
+                paddingRight = 40,
+                paddingTop = 10,
+                paddingBottom = 10,
+                backgroundColor = { 0, 0, 0, 160 },
+                borderRadius = 12,
+                children = {
+                    UI.Label {
+                        id = "turnBannerLabel",
+                        text = "",
+                        fontSize = 28,
+                        fontColor = { 255, 255, 255, 255 },
+                        textAlign = "center",
+                    },
+                },
+            },
+        },
+    }
+    root_:AddChild(turnBanner_)
+    turnBannerLabel_ = turnBanner_:FindById("turnBannerLabel")
+
     -- 缓存引用
-    leftColumn_  = root_:FindById("leftColumn")
-    rightColumn_ = root_:FindById("rightColumn")
-    comboLabel_  = root_:FindById("comboLabel")
-    infoLabel_   = root_:FindById("infoLabel")
+    leftColumn_     = root_:FindById("leftColumn")
+    rightColumn_    = root_:FindById("rightColumn")
+    comboShakeWrap_ = root_:FindById("comboShakeWrap")
+    comboLabel_     = root_:FindById("comboLabel")
+    infoLabel_      = root_:FindById("infoLabel")
 
     -- 监听 combo 事件
     EventBus.on("gems_matched", BattleScreen.onGemsMatched_)
     EventBus.on("board_settled", BattleScreen.onBoardSettled_)
+    -- 监听回合切换事件
+    EventBus.on("turn_state_changed", BattleScreen.onTurnStateChanged_)
 
     return root_
 end
@@ -177,35 +228,194 @@ end
 function BattleScreen.destroy()
     EventBus.off("gems_matched", BattleScreen.onGemsMatched_)
     EventBus.off("board_settled", BattleScreen.onBoardSettled_)
+    EventBus.off("turn_state_changed", BattleScreen.onTurnStateChanged_)
     root_ = nil
     leftColumn_ = nil
     rightColumn_ = nil
+    comboShakeWrap_ = nil
     comboLabel_ = nil
     infoLabel_ = nil
+    turnBanner_ = nil
+    turnBannerLabel_ = nil
 end
 
--- 内部：处理 combo 显示
+-- Combo 颜色分级
+local COMBO_COLORS = {
+    [2] = { 255, 220, 50, 255 },    -- 黄色
+    [3] = { 255, 180, 30, 255 },    -- 橙黄
+    [4] = { 255, 120, 30, 255 },    -- 橙红
+    [5] = { 255, 60, 60, 255 },     -- 红色（5+）
+}
+
+--- 获取 combo 对应的 SFX 路径
+---@param combo number
+---@return string
+local function getComboSFX(combo)
+    if combo >= 5 then return Config.SFX.COMBO_X5 end
+    if combo == 4 then return Config.SFX.COMBO_X4 end
+    if combo == 3 then return Config.SFX.COMBO_X3 end
+    return Config.SFX.COMBO_X2
+end
+
+--- 获取 combo 颜色
+---@param combo number
+---@return table
+local function getComboColor(combo)
+    if combo >= 5 then return COMBO_COLORS[5] end
+    return COMBO_COLORS[combo] or COMBO_COLORS[2]
+end
+
+-- 内部：处理 combo 显示 + SFX + 视觉增强
 function BattleScreen.onGemsMatched_(data)
-    if not comboLabel_ then return end
+    if not comboLabel_ or not comboShakeWrap_ then return end
     local combo = data.combo or 0
-    if combo >= 2 then
-        comboLabel_:SetText("Combo x" .. combo)
-        comboLabel_:SetVisible(true)
-        comboLabel_:SetStyle({ opacity = 1, scale = 1.5 })
-        comboLabel_:Animate({
-            keyframes = {
-                [0] = { scale = 1.5, opacity = 1 },
-                [1] = { scale = 1.0, opacity = 1 },
-            },
-            duration = Config.ANIM.COMBO_TEXT_IN,
-            easing = "easeOutBack",
-        })
+    if combo < 2 then return end
+
+    -- 播放 combo SFX
+    local BoardAnimator = require("Animation.BoardAnimator")
+    BoardAnimator.playSFX(getComboSFX(combo))
+
+    -- 设置文本和颜色
+    comboLabel_:SetText("Combo x" .. combo)
+    comboShakeWrap_:SetVisible(true)
+    local color = getComboColor(combo)
+    comboLabel_:SetStyle({
+        opacity = 1,
+        scale = 1.5,
+        fontColor = color,
+    })
+    -- 重置容器偏移
+    comboShakeWrap_:SetStyle({ translateX = 0 })
+
+    -- label 缩放动画
+    comboLabel_:Animate({
+        keyframes = {
+            [0]   = { scale = 1.5, opacity = 1 },
+            [0.4] = { scale = 1.0, opacity = 1 },
+            [1]   = { scale = 1.0, opacity = 1 },
+        },
+        duration = Config.ANIM.COMBO_TEXT_IN + Config.ANIM.COMBO_TEXT_STAY,
+        easing = "easeOutBack",
+    })
+
+    -- x4+: 容器抖动（独立 widget，不冲突 label 的缩放动画）
+    if combo >= 4 then
+        BattleScreen.playComboShake_()
+    end
+
+    -- x5+: 全屏白色闪光
+    if combo >= 5 then
+        BattleScreen.playComboFlash_()
     end
 end
 
+--- combo x4+ 文字抖动效果（通过容器 widget 的 Animate 实现）
+function BattleScreen.playComboShake_()
+    if not comboShakeWrap_ then return end
+    comboShakeWrap_:Animate({
+        keyframes = {
+            [0]    = { translateX = 0 },
+            [0.15] = { translateX = 3 },
+            [0.35] = { translateX = -3 },
+            [0.55] = { translateX = 2 },
+            [0.75] = { translateX = -1 },
+            [1]    = { translateX = 0 },
+        },
+        duration = Config.ANIM.COMBO_SHAKE,
+        easing = "linear",
+    })
+end
+
+--- combo x5+ 全屏白色闪光效果
+function BattleScreen.playComboFlash_()
+    if not root_ then return end
+
+    -- 创建全屏白色闪光层
+    local flash = UI.Panel {
+        id = "comboFlash",
+        position = "absolute",
+        top = 0, left = 0, right = 0, bottom = 0,
+        backgroundColor = { 255, 255, 255, 0 },
+        pointerEvents = "none",
+    }
+    root_:AddChild(flash)
+
+    flash:Animate({
+        keyframes = {
+            [0]   = { opacity = 0 },
+            [0.3] = { opacity = 0.25 },
+            [1]   = { opacity = 0 },
+        },
+        duration = Config.ANIM.COMBO_FLASH,
+        easing = "linear",
+        fillMode = "forwards",
+        onComplete = function()
+            if flash then flash:Destroy() end
+        end,
+    })
+end
+
 function BattleScreen.onBoardSettled_(data)
-    if comboLabel_ then
-        comboLabel_:SetVisible(false)
+    if comboShakeWrap_ then
+        comboShakeWrap_:SetVisible(false)
+    end
+end
+
+-- ============================================================================
+-- 回合提示 Banner
+-- ============================================================================
+
+local TURN_BANNER_COLORS = {
+    player = { 80, 200, 255, 255 },   -- 蓝色调
+    enemy  = { 255, 80, 80, 255 },    -- 红色调
+}
+local TURN_BANNER_BG = {
+    player = { 20, 60, 100, 180 },
+    enemy  = { 100, 20, 20, 180 },
+}
+
+--- 显示回合提示（缩放+淡入淡出）
+---@param text string
+---@param who string "player"|"enemy"
+local function showTurnBanner(text, who)
+    if not turnBanner_ or not turnBannerLabel_ then return end
+
+    turnBannerLabel_:SetText(text)
+    turnBannerLabel_:SetStyle({ fontColor = TURN_BANNER_COLORS[who] or { 255, 255, 255, 255 } })
+
+    local bg = turnBanner_:FindById("turnBannerBg")
+    if bg then
+        bg:SetStyle({ backgroundColor = TURN_BANNER_BG[who] or { 0, 0, 0, 160 } })
+    end
+
+    turnBanner_:SetVisible(true)
+    turnBanner_:SetStyle({ opacity = 0, scale = 1.4 })
+    turnBanner_:Animate({
+        keyframes = {
+            [0]    = { opacity = 0,   scale = 1.4 },
+            [0.2]  = { opacity = 1,   scale = 1.0 },
+            [0.7]  = { opacity = 1,   scale = 1.0 },
+            [1]    = { opacity = 0,   scale = 0.9 },
+        },
+        duration = 1.0,
+        easing = "easeOutCubic",
+        fillMode = "forwards",
+        onComplete = function()
+            if turnBanner_ then
+                turnBanner_:SetVisible(false)
+            end
+        end,
+    })
+end
+
+--- 回合状态变化回调
+function BattleScreen.onTurnStateChanged_(data)
+    local to = data.to
+    local from = data.from
+    if to == "ENEMY_TURN" then
+        showTurnBanner("\u{654c}\u{602a}\u{56de}\u{5408}", "enemy")
+    elseif to == "PLAYER_INPUT" and from == "ENEMY_TURN" then
+        showTurnBanner("\u{73a9}\u{5bb6}\u{56de}\u{5408}", "player")
     end
 end
 

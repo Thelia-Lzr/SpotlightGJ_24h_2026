@@ -8,14 +8,29 @@ local Config              = require("Core.Config")
 local EventBus            = require("Core.EventBus")
 local BattleConfig        = require("Battle.BattleConfig")
 local BattleSceneManager  = require("Battle.BattleSceneManager")
+local CombatState         = require("Battle.CombatState")
+local BuffSystem          = require("Battle.BuffSystem")
+local Settlement          = require("Battle.Settlement")
+local TurnManager         = require("Battle.TurnManager")
 local BattleScreen        = require("UI.BattleScreen")
 local BoardView           = require("UI.BoardView")
 local BoardAnimator       = require("Animation.BoardAnimator")
+local BattleAnimator      = require("Animation.BattleAnimator")
+local CharacterPanel      = require("UI.CharacterPanel")
+local EnemyPanel          = require("UI.EnemyPanel")
 
 -- ============================================================================
 -- 全局变量
 -- ============================================================================
 local uiRoot_ = nil
+---@type table|nil
+local combatState_ = nil
+---@type table|nil
+local buffSystem_ = nil
+---@type table|nil
+local settlement_ = nil
+---@type table|nil
+local turnManager_ = nil
 
 -- 游戏配置
 local GAME_CONFIG = {
@@ -42,9 +57,25 @@ function Start()
 end
 
 function Stop()
+    if turnManager_ then
+        turnManager_:destroy()
+        turnManager_ = nil
+    end
+    if settlement_ then
+        settlement_:destroy()
+        settlement_ = nil
+    end
+    if buffSystem_ then
+        buffSystem_:destroy()
+        buffSystem_ = nil
+    end
+    combatState_ = nil
     BattleSceneManager.exitBattle()
+    BattleAnimator.destroy()
     BoardAnimator.destroy()
     BoardView.destroy()
+    CharacterPanel.destroy()
+    EnemyPanel.destroy()
     BattleScreen.destroy()
     EventBus.clear()
     UI.Shutdown()
@@ -77,7 +108,16 @@ function StartTestBattle()
     -- 创建测试 BattleConfig
     local config = BattleConfig.createTestBattle()
 
-    -- 进入战斗
+    -- 初始化 CombatState（数值层，必须在 UI 之前）
+    combatState_ = CombatState.new(config.player, config.enemy)
+
+    -- P2: 初始化 BuffSystem，注入 playerInstance
+    buffSystem_ = BuffSystem.new(combatState_)
+    if config.playerInstance and config.playerInstance.setBuffSystem then
+        config.playerInstance:setBuffSystem(buffSystem_)
+    end
+
+    -- 进入战斗（初始化棋盘逻辑）
     local battle = BattleSceneManager.enterBattle(config)
 
     -- 初始化 BoardAnimator（传入 BoardView 模块引用）
@@ -86,8 +126,22 @@ function StartTestBattle()
     -- 创建 BoardView
     local boardWidget = BoardView.create(battle.board, battle.imageMap, battle.input)
 
-    -- 创建 BattleScreen
+    -- 创建角色面板 UI
+    local charPanelWidget = CharacterPanel.create(config.player, combatState_)
+    local enemyPanelWidget = EnemyPanel.create(config.enemy, combatState_)
+
+    -- 创建 BattleScreen 并挂载角色面板
     local screenWidget = BattleScreen.create(config, boardWidget)
+    BattleScreen.setCharacterPanel(charPanelWidget)
+    BattleScreen.setEnemyPanel(enemyPanelWidget)
+
+    -- 创建浮动数字覆盖层（absolute 定位，覆盖整个屏幕）
+    local battleOverlay = UI.Panel {
+        id = "battleOverlay",
+        position = "absolute",
+        top = 0, left = 0, right = 0, bottom = 0,
+        pointerEvents = "none",
+    }
 
     -- 设置 UI 根节点
     uiRoot_ = UI.Panel {
@@ -97,9 +151,42 @@ function StartTestBattle()
         backgroundColor = { 20, 22, 30, 255 },
         children = {
             screenWidget,
+            battleOverlay,
         },
     }
     UI.SetRoot(uiRoot_)
+
+    -- 初始化 BattleAnimator（伤害数字弹出层）
+    BattleAnimator.init(battleOverlay)
+
+    -- 初始化实时结算系统
+    settlement_ = Settlement.new(combatState_, config)
+
+    -- P2: 注入 playerInstance + buffSystem 到 Settlement
+    if config.playerInstance then
+        settlement_:setP2References(config.playerInstance, buffSystem_)
+    end
+
+    -- 初始化回合管理器（传入 boardInput 实现回合间输入锁定）
+    turnManager_ = TurnManager.new(combatState_, EnemyPanel, config, battle.input)
+    turnManager_:setBoard(battle.board)
+
+    -- 注册玩家技能点击回调
+    CharacterPanel.setSkillCallback("battle", function()
+        if not turnManager_ then return end
+        local success = turnManager_:usePlayerBattleSkill()
+        if not success then
+            -- 充能不足或非玩家回合，抖动提示
+            print("[Main] Battle skill failed (charge not full or wrong state)")
+        end
+    end)
+    CharacterPanel.setSkillCallback("ultimate", function()
+        if not turnManager_ then return end
+        local success = turnManager_:usePlayerUltimate()
+        if not success then
+            print("[Main] Ultimate failed (charge not full or wrong state)")
+        end
+    end)
 
     print("[Main] Test battle started: " .. config.player.id .. " vs " .. config.enemy.id)
 end
@@ -115,4 +202,12 @@ function HandleUpdate(eventType, eventData)
 
     -- 驱动 BattleSceneManager 的 AnimQueue
     BattleSceneManager.tick(dt)
+
+    -- 驱动回合管理器（敌人回合计时等）
+    if turnManager_ then
+        turnManager_:tick(dt)
+    end
+
+    -- 驱动 BattleAnimator 合并窗口
+    BattleAnimator.tick(dt)
 end

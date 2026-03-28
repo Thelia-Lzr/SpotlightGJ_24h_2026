@@ -164,6 +164,97 @@ function MatchSolver.betterClearMethod(a, b)
     return ra >= rb and a or b
 end
 
+-- ============================================================================
+-- 特殊宝石模式识别
+-- ============================================================================
+
+--- 分析匹配结果，检测哪些匹配应生成特殊宝石
+--- 返回待生成的特殊宝石描述列表
+---@param matches table[] findMatches 的返回结果
+---@param swapTarget table|nil 玩家交换目标位置 {row, col}
+---@return table[] specials { specialType, position, gemType, stripeDirection? }
+function MatchSolver.detectSpecialPatterns(matches, swapTarget)
+    local specials = {}
+    local usedInLT = {}  -- match index → true，已被 L/T 消费
+
+    -- 步骤 1：构建 cell → match 索引
+    local cellIndex = {}  -- "r,c" → { matchIdx1, matchIdx2, ... }
+    for i, match in ipairs(matches) do
+        for _, pos in ipairs(match.positions) do
+            local k = pos.row .. "," .. pos.col
+            if not cellIndex[k] then cellIndex[k] = {} end
+            cellIndex[k][#cellIndex[k] + 1] = i
+        end
+    end
+
+    -- 步骤 2：检测 L/T 形（同类型、不同方向、共享格子的两个匹配）
+    local processedPairs = {}
+    for k, matchIndices in pairs(cellIndex) do
+        if #matchIndices >= 2 then
+            for a = 1, #matchIndices do
+                for b = a + 1, #matchIndices do
+                    local mi, mj = matchIndices[a], matchIndices[b]
+                    local pairKey = math.min(mi, mj) .. "_" .. math.max(mi, mj)
+                    if not processedPairs[pairKey] then
+                        processedPairs[pairKey] = true
+                        local ma, mb = matches[mi], matches[mj]
+                        if ma.type == mb.type and ma.direction ~= mb.direction then
+                            -- L/T 形：交叉点生成炸弹
+                            local r, c = k:match("(%d+),(%d+)")
+                            specials[#specials + 1] = {
+                                specialType = GemTypes.SPECIAL_BOMB,
+                                position = { row = tonumber(r), col = tonumber(c) },
+                                gemType = ma.type,
+                            }
+                            usedInLT[mi] = true
+                            usedInLT[mj] = true
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    -- 步骤 3：未被 L/T 消费的匹配检查 5 连（彩虹）和 4 连（条纹）
+    for i, match in ipairs(matches) do
+        if not usedInLT[i] then
+            if match.length >= 5 then
+                specials[#specials + 1] = {
+                    specialType = GemTypes.SPECIAL_RAINBOW,
+                    position = MatchSolver.pickSpawnPosition_(match, swapTarget),
+                    gemType = match.type,
+                }
+            elseif match.length >= 4 then
+                specials[#specials + 1] = {
+                    specialType = GemTypes.SPECIAL_STRIPE,
+                    position = MatchSolver.pickSpawnPosition_(match, swapTarget),
+                    gemType = match.type,
+                    stripeDirection = match.direction,
+                }
+            end
+        end
+    end
+
+    return specials
+end
+
+--- 选择特殊宝石生成位置：优先交换目标位置，否则匹配中心
+---@param match table 单个匹配组
+---@param swapTarget table|nil {row, col}
+---@return table {row, col}
+function MatchSolver.pickSpawnPosition_(match, swapTarget)
+    if swapTarget then
+        for _, pos in ipairs(match.positions) do
+            if pos.row == swapTarget.row and pos.col == swapTarget.col then
+                return { row = swapTarget.row, col = swapTarget.col }
+            end
+        end
+    end
+    -- 回退：匹配中心位置
+    local mid = math.ceil(#match.positions / 2)
+    return { row = match.positions[mid].row, col = match.positions[mid].col }
+end
+
 --- 获取匹配中最大的长度（用于音效选择）
 ---@param matches table[]
 ---@return number

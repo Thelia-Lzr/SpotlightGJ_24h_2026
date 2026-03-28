@@ -5,6 +5,7 @@
 -- 音效统一在此播放
 -- ============================================================================
 
+local UI       = require("urhox-libs/UI")
 local Config   = require("Core.Config")
 local EventBus = require("Core.EventBus")
 
@@ -62,7 +63,11 @@ end
 -- ============================================================================
 
 function BoardAnimator.bindEvents_()
+    BoardAnimator.onGemSelected_ = function(data)
+        BoardAnimator.playSFX(Config.SFX.GEM_SELECT)
+    end
     BoardAnimator.onRequestSwapAnim_ = function(data)
+        BoardAnimator.playSFX(Config.SFX.GEM_SWAP)
         BoardAnimator.playSwap(data)
     end
     BoardAnimator.onSwapFailed_ = function(data)
@@ -74,18 +79,30 @@ function BoardAnimator.bindEvents_()
     BoardAnimator.onRequestDropAnim_ = function(data)
         BoardAnimator.playDrop(data)
     end
+    BoardAnimator.onRequestSpecialTriggerAnim_ = function(data)
+        BoardAnimator.playSpecialTrigger(data)
+    end
+    BoardAnimator.onRequestSynthesisAnim_ = function(data)
+        BoardAnimator.playSynthesis(data)
+    end
 
+    EventBus.on("gem_selected", BoardAnimator.onGemSelected_)
     EventBus.on("request_swap_anim", BoardAnimator.onRequestSwapAnim_)
     EventBus.on("swap_failed", BoardAnimator.onSwapFailed_)
     EventBus.on("request_remove_anim", BoardAnimator.onRequestRemoveAnim_)
     EventBus.on("request_drop_anim", BoardAnimator.onRequestDropAnim_)
+    EventBus.on("request_special_trigger_anim", BoardAnimator.onRequestSpecialTriggerAnim_)
+    EventBus.on("request_synthesis_anim", BoardAnimator.onRequestSynthesisAnim_)
 end
 
 function BoardAnimator.unbindEvents_()
+    EventBus.off("gem_selected", BoardAnimator.onGemSelected_)
     EventBus.off("request_swap_anim", BoardAnimator.onRequestSwapAnim_)
     EventBus.off("swap_failed", BoardAnimator.onSwapFailed_)
     EventBus.off("request_remove_anim", BoardAnimator.onRequestRemoveAnim_)
     EventBus.off("request_drop_anim", BoardAnimator.onRequestDropAnim_)
+    EventBus.off("request_special_trigger_anim", BoardAnimator.onRequestSpecialTriggerAnim_)
+    EventBus.off("request_synthesis_anim", BoardAnimator.onRequestSynthesisAnim_)
 end
 
 -- ============================================================================
@@ -99,8 +116,6 @@ function BoardAnimator.playSwap(data)
         if data.onComplete then data.onComplete() end
         return
     end
-
-    BoardAnimator.playSFX(Config.SFX.GEM_SWAP)
 
     -- 获取两颗宝石的 board 引用用于找到 gemId
     local BattleSceneManager = require("Battle.BattleSceneManager")
@@ -234,18 +249,6 @@ function BoardAnimator.playRemove(data)
         BoardAnimator.playSFX(Config.SFX.MATCH_3)
     end
 
-    -- 播放 combo 音效
-    local combo = data.combo or 0
-    if combo == 2 then
-        BoardAnimator.playSFX(Config.SFX.COMBO_X2)
-    elseif combo == 3 then
-        BoardAnimator.playSFX(Config.SFX.COMBO_X3)
-    elseif combo == 4 then
-        BoardAnimator.playSFX(Config.SFX.COMBO_X4)
-    elseif combo >= 5 then
-        BoardAnimator.playSFX(Config.SFX.COMBO_X5)
-    end
-
     if not boardView_ or not data.matchedGems then
         if data.onComplete then data.onComplete() end
         return
@@ -286,6 +289,370 @@ function BoardAnimator.playRemove(data)
 
     if totalAnims == 0 then
         if data.onComplete then data.onComplete() end
+    end
+end
+
+-- ============================================================================
+-- 特殊宝石触发动画
+-- ============================================================================
+
+-- 布局常量缓存（与 BoardView 同步）
+local CELL_TOTAL_  = Config.UI.GEM_SIZE + Config.UI.GEM_GAP   -- 71
+local GEM_DISPLAY_ = Config.UI.GEM_SIZE - Config.UI.GEM_INSET * 2  -- 60
+local BOARD_PAD_   = Config.UI.BOARD_PADDING  -- 73
+
+--- 播放特殊宝石触发动画（含条纹激光/炸弹爆炸/彩虹闪光）
+---@param data table { triggeredSpecials, onComplete }
+function BoardAnimator.playSpecialTrigger(data)
+    if not boardView_ or not data.triggeredSpecials or #data.triggeredSpecials == 0 then
+        if data.onComplete then data.onComplete() end
+        return
+    end
+
+    local GemTypes = require("Data.GemTypes")
+    local particleLayer = boardView_.getParticleLayer()
+
+    -- 统计需要完成的动画数（每个 triggered special 算一个）
+    local totalAnims = #data.triggeredSpecials
+    local animsComplete = 0
+    local function onOneComplete()
+        animsComplete = animsComplete + 1
+        if animsComplete >= totalAnims then
+            if data.onComplete then data.onComplete() end
+        end
+    end
+
+    for _, entry in ipairs(data.triggeredSpecials) do
+        local gem = entry.gem
+        local targets = entry.targets or {}
+
+        -- ① 宝石自身脉冲动画
+        local w = boardView_.getGemWidget(gem.id)
+        if w then
+            local dur = Config.ANIM.SPECIAL_TRIGGER_BOMB
+            if gem.special == GemTypes.SPECIAL_STRIPE then
+                dur = Config.ANIM.SPECIAL_TRIGGER_STRIPE
+            elseif gem.special == GemTypes.SPECIAL_RAINBOW then
+                dur = Config.ANIM.SPECIAL_TRIGGER_RAINBOW
+            end
+            w:Animate({
+                keyframes = {
+                    [0]   = { scale = 1, opacity = 1 },
+                    [0.3] = { scale = 1.5, opacity = 0.4 },
+                    [0.6] = { scale = 1.15, opacity = 0.9 },
+                    [1]   = { scale = 1, opacity = 1 },
+                },
+                duration = dur,
+                easing = "easeOutQuad",
+            })
+        end
+
+        -- ② 根据特殊类型播放扩散特效 + 音效
+        if gem.special == GemTypes.SPECIAL_STRIPE then
+            BoardAnimator.playSFX(Config.SFX.SPECIAL_STRIPE)
+            BoardAnimator.playStripeFX_(gem, particleLayer, onOneComplete)
+        elseif gem.special == GemTypes.SPECIAL_BOMB then
+            BoardAnimator.playSFX(Config.SFX.SPECIAL_BOMB)
+            BoardAnimator.playBombFX_(gem, particleLayer, onOneComplete)
+        elseif gem.special == GemTypes.SPECIAL_RAINBOW then
+            BoardAnimator.playSFX(Config.SFX.SPECIAL_RAINBOW)
+            BoardAnimator.playRainbowFX_(gem, targets, particleLayer, onOneComplete)
+        else
+            -- 未知类型，直接完成
+            onOneComplete()
+        end
+    end
+end
+
+--- 条纹特效：金色激光条横贯整行或整列
+---@param gem table 触发的宝石
+---@param layer table particleLayer
+---@param onComplete function
+function BoardAnimator.playStripeFX_(gem, layer, onComplete)
+    if not layer then onComplete() return end
+
+    local isHorizontal = (gem.stripeDirection == "horizontal")
+    local dur = Config.ANIM.SPECIAL_TRIGGER_STRIPE
+
+    -- 计算激光条位置和尺寸
+    local cols = Config.BOARD_COLS
+    local rows = Config.BOARD_ROWS
+    local laserThick = 6  -- 激光条粗细
+
+    local lx, ly, lw, lh
+    if isHorizontal then
+        -- 横向激光：跨越整行
+        local gemCY = BOARD_PAD_ + (gem.row - 1) * CELL_TOTAL_ + Config.UI.GEM_INSET + GEM_DISPLAY_ / 2
+        lx = BOARD_PAD_
+        ly = gemCY - laserThick / 2
+        lw = cols * CELL_TOTAL_ - Config.UI.GEM_GAP
+        lh = laserThick
+    else
+        -- 纵向激光：跨越整列
+        local gemCX = BOARD_PAD_ + (gem.col - 1) * CELL_TOTAL_ + Config.UI.GEM_INSET + GEM_DISPLAY_ / 2
+        lx = gemCX - laserThick / 2
+        ly = BOARD_PAD_
+        lw = laserThick
+        lh = rows * CELL_TOTAL_ - Config.UI.GEM_GAP
+    end
+
+    local laser = UI.Panel {
+        id = "fx_stripe_" .. gem.id,
+        position = "absolute",
+        left = lx, top = ly,
+        width = lw, height = lh,
+        backgroundColor = { 255, 220, 80, 220 },
+        borderRadius = laserThick / 2,
+        pointerEvents = "none",
+        opacity = 0,
+    }
+    layer:AddChild(laser)
+
+    laser:Animate({
+        keyframes = {
+            [0]   = { opacity = 0, scaleX = isHorizontal and 0.1 or 1, scaleY = isHorizontal and 1 or 0.1 },
+            [0.2] = { opacity = 1, scaleX = 1, scaleY = 1 },
+            [0.6] = { opacity = 0.9, scaleX = 1, scaleY = 1 },
+            [1]   = { opacity = 0, scaleX = 1, scaleY = 1 },
+        },
+        duration = dur,
+        easing = "easeOutQuad",
+        fillMode = "forwards",
+        onComplete = function()
+            laser:Destroy()
+            onComplete()
+        end,
+    })
+end
+
+--- 炸弹特效：从中心扩散的爆炸圈覆盖 3×3 区域
+---@param gem table 触发的宝石
+---@param layer table particleLayer
+---@param onComplete function
+function BoardAnimator.playBombFX_(gem, layer, onComplete)
+    if not layer then onComplete() return end
+
+    local dur = Config.ANIM.SPECIAL_TRIGGER_BOMB
+
+    -- 中心位置
+    local cx = BOARD_PAD_ + (gem.col - 1) * CELL_TOTAL_ + Config.UI.GEM_INSET + GEM_DISPLAY_ / 2
+    local cy = BOARD_PAD_ + (gem.row - 1) * CELL_TOTAL_ + Config.UI.GEM_INSET + GEM_DISPLAY_ / 2
+
+    -- 爆炸圈最终尺寸：覆盖 3×3 格子
+    local blastSize = CELL_TOTAL_ * 3
+
+    local blast = UI.Panel {
+        id = "fx_bomb_" .. gem.id,
+        position = "absolute",
+        left = cx - blastSize / 2,
+        top = cy - blastSize / 2,
+        width = blastSize,
+        height = blastSize,
+        borderWidth = 4,
+        borderColor = { 255, 120, 30, 255 },
+        borderRadius = blastSize / 2,
+        backgroundColor = { 255, 180, 60, 80 },
+        pointerEvents = "none",
+        opacity = 0,
+    }
+    layer:AddChild(blast)
+
+    blast:Animate({
+        keyframes = {
+            [0]   = { opacity = 0, scale = 0.15 },
+            [0.3] = { opacity = 1, scale = 0.8 },
+            [0.6] = { opacity = 0.8, scale = 1 },
+            [1]   = { opacity = 0, scale = 1.1 },
+        },
+        duration = dur,
+        easing = "easeOutQuad",
+        fillMode = "forwards",
+        onComplete = function()
+            blast:Destroy()
+            onComplete()
+        end,
+    })
+end
+
+--- 彩虹特效：目标宝石位置闪烁高亮
+---@param gem table 触发的宝石
+---@param targets table[] 目标坐标列表
+---@param layer table particleLayer
+---@param onComplete function
+function BoardAnimator.playRainbowFX_(gem, targets, layer, onComplete)
+    if not layer or #targets == 0 then onComplete() return end
+
+    local dur = Config.ANIM.SPECIAL_TRIGGER_RAINBOW
+    local flashWidgets = {}
+
+    -- 在每个目标位置创建闪光面板
+    for i, tgt in ipairs(targets) do
+        local tx = BOARD_PAD_ + (tgt.col - 1) * CELL_TOTAL_ + Config.UI.GEM_INSET
+        local ty = BOARD_PAD_ + (tgt.row - 1) * CELL_TOTAL_ + Config.UI.GEM_INSET
+
+        -- 彩虹色依次变化
+        local hueIndex = (i - 1) % 6
+        local colors = {
+            { 255, 80, 80, 180 },   -- 红
+            { 255, 180, 50, 180 },  -- 橙
+            { 255, 255, 80, 180 },  -- 黄
+            { 80, 220, 80, 180 },   -- 绿
+            { 80, 160, 255, 180 },  -- 蓝
+            { 200, 100, 255, 180 }, -- 紫
+        }
+        local color = colors[hueIndex + 1]
+
+        local flash = UI.Panel {
+            id = "fx_rainbow_" .. gem.id .. "_" .. i,
+            position = "absolute",
+            left = tx, top = ty,
+            width = GEM_DISPLAY_, height = GEM_DISPLAY_,
+            backgroundColor = color,
+            borderRadius = 6,
+            pointerEvents = "none",
+            opacity = 0,
+        }
+        layer:AddChild(flash)
+        flashWidgets[#flashWidgets + 1] = flash
+
+        -- 错开出现时间，第一个 t=0，最后一个不超过 0.3
+        local stagger = math.min(i * 0.02, 0.3)
+        local fadeIn = stagger
+        local peak = math.min(stagger + 0.15, 0.5)
+
+        flash:Animate({
+            keyframes = {
+                [0]      = { opacity = 0, scale = 0.6 },
+                [fadeIn]  = { opacity = 0, scale = 0.6 },
+                [peak]   = { opacity = 1, scale = 1.1 },
+                [math.min(peak + 0.2, 0.85)] = { opacity = 0.7, scale = 1 },
+                [1]      = { opacity = 0, scale = 0.8 },
+            },
+            duration = dur,
+            easing = "easeOutQuad",
+            fillMode = "forwards",
+            onComplete = function()
+                flash:Destroy()
+            end,
+        })
+    end
+
+    -- 整体完成回调：用源宝石的脉冲时长来同步
+    -- 创建一个不可见面板做计时器
+    local timer = UI.Panel {
+        id = "fx_rainbow_timer_" .. gem.id,
+        position = "absolute",
+        left = 0, top = 0, width = 1, height = 1,
+        pointerEvents = "none", opacity = 0,
+    }
+    layer:AddChild(timer)
+    timer:Animate({
+        keyframes = { [0] = { opacity = 0 }, [1] = { opacity = 0 } },
+        duration = dur,
+        fillMode = "forwards",
+        onComplete = function()
+            timer:Destroy()
+            onComplete()
+        end,
+    })
+end
+
+-- ============================================================================
+-- 合成特效动画（消除后、下落前，在宝石当前位置播放）
+-- ============================================================================
+
+--- 播放特殊宝石合成特效
+--- 宝石在原位缩放脉冲 + 光效圈扩散，表示附魔生成
+---@param data table { gems, onComplete }
+function BoardAnimator.playSynthesis(data)
+    if not boardView_ or not data.gems or #data.gems == 0 then
+        if data.onComplete then data.onComplete() end
+        return
+    end
+
+    local GemTypes = require("Data.GemTypes")
+    local particleLayer = boardView_.getParticleLayer()
+    local dur = Config.ANIM.SPECIAL_SYNTHESIS
+
+    local totalAnims = #data.gems
+    local animsComplete = 0
+    local function onOneComplete()
+        animsComplete = animsComplete + 1
+        if animsComplete >= totalAnims then
+            if data.onComplete then data.onComplete() end
+        end
+    end
+
+    for _, gem in ipairs(data.gems) do
+        local w = boardView_.getGemWidget(gem.id)
+
+        -- ① 宝石自身脉冲动画（scale 弹出）
+        if w then
+            w:Animate({
+                keyframes = {
+                    [0]   = { scale = 1, opacity = 1 },
+                    [0.25] = { scale = 1.4, opacity = 0.7 },
+                    [0.6] = { scale = 0.9, opacity = 1 },
+                    [1]   = { scale = 1, opacity = 1 },
+                },
+                duration = dur,
+                easing = "easeOutBack",
+            })
+        end
+
+        -- ② 光效圈扩散（在粒子覆盖层上）
+        if particleLayer then
+            local cx = BOARD_PAD_ + (gem.col - 1) * CELL_TOTAL_ + Config.UI.GEM_INSET + GEM_DISPLAY_ / 2
+            local cy = BOARD_PAD_ + (gem.row - 1) * CELL_TOTAL_ + Config.UI.GEM_INSET + GEM_DISPLAY_ / 2
+            local ringSize = GEM_DISPLAY_ * 1.8
+
+            -- 根据特殊类型选颜色
+            local specialType = gem.pendingSpecial or gem.special
+            local ringColor
+            if specialType == GemTypes.SPECIAL_STRIPE then
+                ringColor = { 255, 220, 80, 200 }   -- 金色
+            elseif specialType == GemTypes.SPECIAL_BOMB then
+                ringColor = { 255, 120, 30, 200 }   -- 橙红
+            elseif specialType == GemTypes.SPECIAL_RAINBOW then
+                ringColor = { 180, 100, 255, 200 }  -- 紫色
+            else
+                ringColor = { 255, 255, 255, 200 }
+            end
+
+            local ring = UI.Panel {
+                id = "fx_synth_" .. gem.id,
+                position = "absolute",
+                left = cx - ringSize / 2,
+                top = cy - ringSize / 2,
+                width = ringSize,
+                height = ringSize,
+                borderWidth = 3,
+                borderColor = ringColor,
+                borderRadius = ringSize / 2,
+                backgroundColor = { ringColor[1], ringColor[2], ringColor[3], 40 },
+                pointerEvents = "none",
+                opacity = 0,
+            }
+            particleLayer:AddChild(ring)
+
+            ring:Animate({
+                keyframes = {
+                    [0]   = { opacity = 0, scale = 0.3 },
+                    [0.3] = { opacity = 1, scale = 0.9 },
+                    [0.6] = { opacity = 0.7, scale = 1 },
+                    [1]   = { opacity = 0, scale = 1.2 },
+                },
+                duration = dur,
+                easing = "easeOutQuad",
+                fillMode = "forwards",
+                onComplete = function()
+                    ring:Destroy()
+                    onOneComplete()
+                end,
+            })
+        else
+            onOneComplete()
+        end
     end
 end
 

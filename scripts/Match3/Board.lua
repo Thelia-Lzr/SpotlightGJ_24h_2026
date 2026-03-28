@@ -103,6 +103,11 @@ function Board:removeMarked()
                     clearMethod = gem.clearMethod,
                     id = gem.id,
                 }
+                -- 彻底清除 gem 对象上的附魔状态，防止被移除后的引用泄漏导致误判
+                gem.special = GemTypes.SPECIAL_NONE
+                gem.pendingSpecial = nil
+                gem.pendingStripeDirection = nil
+                gem.stripeDirection = nil
                 self.grid[r][c] = nil
             end
         end
@@ -166,11 +171,11 @@ end
 --- 打印棋盘状态（调试用）
 function Board:dump()
     local typeChar = {
-        [GemTypes.ATTACK]  = "A",
-        [GemTypes.DEFENSE] = "D",
-        [GemTypes.ADJUST]  = "J",
-        [GemTypes.CHARGE]  = "C",
-        [GemTypes.COUNTER] = "X",
+        [GemTypes.ATTACK]       = "A",
+        [GemTypes.DEFENSE]      = "D",
+        [GemTypes.CRITICAL]     = "C",
+        [GemTypes.ENEMY_TOKEN]  = "E",
+        [GemTypes.PLAYER_TOKEN] = "P",
     }
     for r = 1, self.rows do
         local line = ""

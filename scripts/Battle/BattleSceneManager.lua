@@ -9,7 +9,9 @@ local EventBus     = require("Core.EventBus")
 local AnimQueue    = require("Core.AnimQueue")
 local GemTypes     = require("Data.GemTypes")
 local Board        = require("Match3.Board")
+local Gem          = require("Match3.Gem")
 local MatchSolver  = require("Match3.MatchSolver")
+local SpecialGem   = require("Match3.SpecialGem")
 local BoardInput   = require("Match3.BoardInput")
 
 local BattleSceneManager = {}
@@ -113,11 +115,20 @@ function BattleSceneManager:bindEvents_()
         self:handlePlayerSwap_(data)
     end
     EventBus.on("player_swap", self.onPlayerSwap_)
+
+    -- 技能级联：战技标记宝石后由 TurnManager 触发
+    self.onSkillCascade_ = function(data)
+        self:startSkillCascade_()
+    end
+    EventBus.on("player_skill_cascade", self.onSkillCascade_)
 end
 
 function BattleSceneManager:unbindEvents_()
     if self.onPlayerSwap_ then
         EventBus.off("player_swap", self.onPlayerSwap_)
+    end
+    if self.onSkillCascade_ then
+        EventBus.off("player_skill_cascade", self.onSkillCascade_)
     end
 end
 
@@ -139,6 +150,8 @@ function BattleSceneManager:handlePlayerSwap_(data)
     self.input:lock()
     self.input:clearSelection()
     self.combo = 0
+    -- 记录交换目标位置（特殊宝石生成位置优先使用）
+    self.swapTarget_ = { row = r2, col = c2 }
 
     -- 执行交换
     self.board:swap(r1, c1, r2, c2)
@@ -164,28 +177,123 @@ function BattleSceneManager:startCascade_()
         -- 无更多匹配，回合结束
         self.isProcessing = false
         self.input:unlock()
+        self.swapTarget_ = nil
         EventBus.emit("board_settled", { combo = self.combo })
         return
     end
 
     self.combo = self.combo + 1
 
-    -- 标记匹配宝石
+    -- ① 检测特殊模式（4连→条纹, L/T→炸弹, 5连→彩虹）
+    local pendingSpecials = MatchSolver.detectSpecialPatterns(matches, self.swapTarget_)
+    -- 交换目标只在首次 cascade 有效
+    self.swapTarget_ = nil
+
+    -- ② 标记匹配宝石
     MatchSolver.markMatches(self.board, matches)
+
+    -- ②.5 保留待附魔宝石：取消移除标记，设置 pendingSpecial
+    -- 这样宝石不会被移除，消除后在原位播放合成特效，再随重力自然下落
+    local preservedSpecials = {}  -- 成功保留的宝石列表
+    local fallbackSpecials = {}   -- 无法保留的（位置上已有特殊宝石），需注入
+    for _, spec in ipairs(pendingSpecials) do
+        local pos = spec.position
+        local gem = self.board:getGem(pos.row, pos.col)
+        if gem and gem.markedForRemoval and gem.special == GemTypes.SPECIAL_NONE then
+            -- 取消移除标记，保留在棋盘上
+            gem.markedForRemoval = false
+            gem.clearMethod = nil
+            gem.pendingSpecial = spec.specialType
+            gem.pendingStripeDirection = spec.stripeDirection
+            preservedSpecials[#preservedSpecials + 1] = gem
+        else
+            -- 位置为空或宝石已有特殊属性（正在被触发），回退为注入模式
+            fallbackSpecials[#fallbackSpecials + 1] = spec
+        end
+    end
+
+    -- ③ 扫描被标记的宝石中已有的特殊宝石 → 触发
+    local triggeredSpecials = {}
+    for r = 1, self.board.rows do
+        for c = 1, self.board.cols do
+            local gem = self.board:getGem(r, c)
+            if gem and gem.markedForRemoval
+                and gem.special ~= GemTypes.SPECIAL_NONE then
+                triggeredSpecials[#triggeredSpecials + 1] = {
+                    gem = gem,
+                    targets = SpecialGem.computeTriggerTargets(self.board, gem),
+                }
+            end
+        end
+    end
+
+    -- ④ 连锁解析：触发的特殊宝石消除额外格子
+    if #triggeredSpecials > 0 then
+        local chainClearSet = SpecialGem.resolveChain(self.board, triggeredSpecials)
+        for _, cell in pairs(chainClearSet) do
+            local gem = self.board:getGem(cell.row, cell.col)
+            if gem and not gem.markedForRemoval then
+                gem.markedForRemoval = true
+                gem.clearMethod = GemTypes.CLEAR_INDIRECT
+            end
+        end
+    end
+
+    -- ④.5 处理被连锁命中的 pendingSpecial 宝石
+    -- 如果一个待附魔宝石被间接消除（如被条纹扫光/炸弹波及），
+    -- 需要将 pendingSpecial 提升为正式 special，使其正常触发效果，
+    -- 并递归解析由此产生的新连锁
+    local hasNewTriggered = true
+    while hasNewTriggered do
+        hasNewTriggered = false
+        local newTriggered = {}
+        for i = #preservedSpecials, 1, -1 do
+            local gem = preservedSpecials[i]
+            if gem.markedForRemoval and gem.pendingSpecial then
+                -- 提升为正式特殊宝石
+                gem.special = gem.pendingSpecial
+                gem.stripeDirection = gem.pendingStripeDirection
+                gem.pendingSpecial = nil
+                gem.pendingStripeDirection = nil
+                -- 加入触发队列
+                local entry = {
+                    gem = gem,
+                    targets = SpecialGem.computeTriggerTargets(self.board, gem),
+                }
+                newTriggered[#newTriggered + 1] = entry
+                triggeredSpecials[#triggeredSpecials + 1] = entry
+                -- 从保留列表中移除
+                table.remove(preservedSpecials, i)
+                hasNewTriggered = true
+            end
+        end
+        -- 解析新触发的连锁（可能再次命中其他 preserved 宝石）
+        if #newTriggered > 0 then
+            local extraClearSet = SpecialGem.resolveChain(self.board, newTriggered)
+            for _, cell in pairs(extraClearSet) do
+                local gem = self.board:getGem(cell.row, cell.col)
+                if gem and not gem.markedForRemoval then
+                    gem.markedForRemoval = true
+                    gem.clearMethod = GemTypes.CLEAR_INDIRECT
+                end
+            end
+        end
+    end
 
     -- 获取匹配信息
     local maxLen = MatchSolver.getMaxMatchLength(matches)
 
-    -- 收集所有被标记的宝石信息（用于动效）
+    -- 收集所有被标记的宝石信息（含连锁消除的）
     local matchedGems = {}
-    for _, match in ipairs(matches) do
-        for _, pos in ipairs(match.positions) do
-            local gem = self.board:getGem(pos.row, pos.col)
-            if gem then
+    for r = 1, self.board.rows do
+        for c = 1, self.board.cols do
+            local gem = self.board:getGem(r, c)
+            if gem and gem.markedForRemoval then
                 matchedGems[gem.id] = {
-                    row = pos.row,
-                    col = pos.col,
+                    row = r,
+                    col = c,
                     type = gem.type,
+                    special = gem.special,
                     clearMethod = gem.clearMethod,
                 }
             end
@@ -200,37 +308,212 @@ function BattleSceneManager:startCascade_()
         maxMatchLength = maxLen,
     })
 
-    -- 请求消除动画，完成后继续
-    -- 注意：所有 onComplete 都必须 defer，防止 BaseUpdate 覆盖新动画
-    EventBus.emit("request_remove_anim", {
+    -- ⑤ 消除流程：先播放特殊触发动画（如有），再播放消除动画
+    --- 重力下落 + 填充 + 下落动画 → 递归 cascade
+    local function proceedToDropAndFill()
+        local drops = self.board:applyGravity()
+        local newGems = self.board:fillEmpty()
+
+        EventBus.emit("request_drop_anim", {
+            drops = drops,
+            newGems = newGems,
+            onComplete = function()
+                self:defer_(function()
+                    self:startCascade_()
+                end)
+            end,
+        })
+    end
+
+    local function proceedToRemove()
+        -- 注意：所有 onComplete 都必须 defer，防止 BaseUpdate 覆盖新动画
+        EventBus.emit("request_remove_anim", {
+            matchedGems = matchedGems,
+            combo = self.combo,
+            maxMatchLength = maxLen,
+            onComplete = function()
+                self:defer_(function()
+                    -- 发射 gems_removed → 触发 ParticleSettlement 生成粒子飞行
+                    EventBus.emit("gems_removed", {
+                        matchedGems = matchedGems,
+                        combo = self.combo,
+                    })
+
+                    -- 从数据层移除宝石
+                    self.board:removeMarked()
+
+                    -- ⑥ 处理回退注入（极少数边界情况：生成位置上的宝石已有特殊属性）
+                    for _, spec in ipairs(fallbackSpecials) do
+                        local pos = spec.position
+                        if not self.board:getGem(pos.row, pos.col) then
+                            local newGem = Gem.new(spec.gemType, pos.row, pos.col)
+                            -- 回退宝石使用 pendingSpecial，合成完毕后再提升
+                            newGem.pendingSpecial = spec.specialType
+                            newGem.pendingStripeDirection = spec.stripeDirection
+                            self.board:setGem(pos.row, pos.col, newGem)
+                            -- 为新宝石创建 widget（否则视觉上不可见）
+                            EventBus.emit("fallback_gem_created", { gem = newGem })
+                            -- 回退宝石也走合成流程
+                            preservedSpecials[#preservedSpecials + 1] = newGem
+                        end
+                    end
+
+                    -- ⑦ 播放合成特效（在宝石当前位置，下落之前）
+                    if #preservedSpecials > 0 then
+                        EventBus.emit("request_synthesis_anim", {
+                            gems = preservedSpecials,
+                            onComplete = function()
+                                self:defer_(function()
+                                    -- 合成完毕：将 pendingSpecial 转为正式 special
+                                    for _, gem in ipairs(preservedSpecials) do
+                                        if gem.pendingSpecial then
+                                            gem.special = gem.pendingSpecial
+                                            gem.stripeDirection = gem.pendingStripeDirection
+                                            gem.pendingSpecial = nil
+                                            gem.pendingStripeDirection = nil
+                                        end
+                                    end
+                                    -- 通知 BoardView 添加覆盖层
+                                    EventBus.emit("specials_synthesized", {
+                                        gems = preservedSpecials,
+                                    })
+                                    proceedToDropAndFill()
+                                end)
+                            end,
+                        })
+                    else
+                        proceedToDropAndFill()
+                    end
+                end)
+            end,
+        })
+    end
+
+    if #triggeredSpecials > 0 then
+        -- 先播放特殊宝石触发动画，再进入消除
+        EventBus.emit("request_special_trigger_anim", {
+            triggeredSpecials = triggeredSpecials,
+            onComplete = function()
+                self:defer_(proceedToRemove)
+            end,
+        })
+    else
+        proceedToRemove()
+    end
+end
+
+--- 处理技能标记的宝石（共振引爆等）
+--- 技能已在 Board 上标记了 markedForRemoval 的宝石
+--- 此方法启动 remove → 粒子结算 → 下落 → 填充 → 正常 cascade 流程
+function BattleSceneManager:startSkillCascade_()
+    -- 锁定输入
+    self.isProcessing = true
+    self.input:lock()
+    self.input:clearSelection()
+    self.combo = 0
+
+    -- ① 收集场上被触发的特殊宝石（未被标记移除的特殊宝石 = 引爆源）
+    local triggeredSpecials = {}
+    for r = 1, self.board.rows do
+        for c = 1, self.board.cols do
+            local gem = self.board:getGem(r, c)
+            if gem and gem.special ~= GemTypes.SPECIAL_NONE
+                and not gem.markedForRemoval then
+                triggeredSpecials[#triggeredSpecials + 1] = {
+                    gem = gem,
+                    targets = SpecialGem.computeTriggerTargets(self.board, gem),
+                }
+            end
+        end
+    end
+
+    -- ② 收集所有被标记的宝石信息
+    local matchedGems = {}
+    local hasMarked = false
+    for r = 1, self.board.rows do
+        for c = 1, self.board.cols do
+            local gem = self.board:getGem(r, c)
+            if gem and gem.markedForRemoval then
+                hasMarked = true
+                matchedGems[gem.id] = {
+                    row = r, col = c,
+                    type = gem.type,
+                    special = gem.special,
+                    clearMethod = gem.clearMethod,
+                }
+            end
+        end
+    end
+
+    -- 无标记 → 技能没有波及任何宝石，直接结束
+    if not hasMarked then
+        self.isProcessing = false
+        self.input:unlock()
+        EventBus.emit("board_settled", { combo = self.combo })
+        return
+    end
+
+    self.combo = self.combo + 1
+
+    -- 通知 UI 层
+    EventBus.emit("gems_matched", {
+        matches = {},
         matchedGems = matchedGems,
         combo = self.combo,
-        maxMatchLength = maxLen,
-        onComplete = function()
-            self:defer_(function()
-                -- 从数据层移除宝石
-                local removed = self.board:removeMarked()
-
-                -- 下落
-                local drops = self.board:applyGravity()
-
-                -- 填充
-                local newGems = self.board:fillEmpty()
-
-                -- 请求下落+填充动画
-                EventBus.emit("request_drop_anim", {
-                    drops = drops,
-                    newGems = newGems,
-                    onComplete = function()
-                        self:defer_(function()
-                            -- 递归检查下一轮 cascade
-                            self:startCascade_()
-                        end)
-                    end,
-                })
-            end)
-        end,
+        maxMatchLength = 0,
     })
+
+    -- 消除流程
+    local function proceedToRemove()
+        EventBus.emit("request_remove_anim", {
+            matchedGems = matchedGems,
+            combo = self.combo,
+            maxMatchLength = 0,
+            onComplete = function()
+                self:defer_(function()
+                    -- 发射 gems_removed → ParticleSettlement 生成粒子飞行
+                    EventBus.emit("gems_removed", {
+                        matchedGems = matchedGems,
+                        combo = self.combo,
+                    })
+
+                    -- 从数据层移除被标记的宝石
+                    self.board:removeMarked()
+
+                    -- 下落
+                    local drops = self.board:applyGravity()
+
+                    -- 填充
+                    local newGems = self.board:fillEmpty()
+
+                    -- 请求下落 + 填充动画
+                    EventBus.emit("request_drop_anim", {
+                        drops = drops,
+                        newGems = newGems,
+                        injectedSpecials = {},
+                        onComplete = function()
+                            self:defer_(function()
+                                -- 递归进入正常 cascade（处理新填充产生的匹配）
+                                self:startCascade_()
+                            end)
+                        end,
+                    })
+                end)
+            end,
+        })
+    end
+
+    -- ③ 先播放特殊宝石触发动画，再进入消除
+    if #triggeredSpecials > 0 then
+        EventBus.emit("request_special_trigger_anim", {
+            triggeredSpecials = triggeredSpecials,
+            onComplete = function()
+                self:defer_(proceedToRemove)
+            end,
+        })
+    else
+        proceedToRemove()
+    end
 end
 
 return BattleSceneManager
