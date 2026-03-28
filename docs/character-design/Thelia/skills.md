@@ -11,7 +11,7 @@
 |------|-----|
 | 名称 | Thelia |
 | 攻击类型 | `physical`（物理 → 攻击宝石显示为剑） |
-| 充能宝石外观 | 水之纹章（蓝色涟漪状符文），素材见 `Thelia_token.png` |
+| 充能宝石外观 | 小运送机器人，素材见 `Thelia_token.png` |
 | 充能宝石素材 | `assets/image/Thelia/Thelia_token.png`（参考图：`Thelia_token_ref.jpg`） |
 | 立绘资源 | `assets/image/Thelia/` |
 
