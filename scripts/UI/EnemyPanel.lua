@@ -1159,9 +1159,9 @@ function EnemyPanel.onCounterProgressChanged_(data)
     end
 
     -- 3. 缠绕反制进度（食人花）
-    if entangleCounterThreshold_ > 0 and data.enemyId == "ManEaterFlower" then
-        local progress  = data.progress  or 0
-        local threshold = data.threshold or entangleCounterThreshold_
+    if entangleCounterThreshold_ > 0 and data.entangleProgress then
+        local progress  = data.entangleProgress  or 0
+        local threshold = data.entangleThreshold or entangleCounterThreshold_
         local pct = math.min(1, progress / threshold)
 
         if entangleCounterBar_ then

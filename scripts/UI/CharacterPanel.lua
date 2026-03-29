@@ -1699,9 +1699,9 @@ end
 ---@param data table { enemyId, progress, threshold, silenceProgress?, silenceThreshold? }
 function CharacterPanel.onCounterProgressChanged_(data)
     -- 缠绕反制（ManEaterFlower）
-    if data.enemyId == "ManEaterFlower" then
-        local progress  = data.progress  or 0
-        local threshold = data.threshold or entangleCounterThreshold_
+    if data.entangleProgress then
+        local progress  = data.entangleProgress  or 0
+        local threshold = data.entangleThreshold or entangleCounterThreshold_
         entangleCounterThreshold_ = threshold
 
         local pct = math.min(1, progress / threshold)

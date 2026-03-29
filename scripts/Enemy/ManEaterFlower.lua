@@ -270,11 +270,11 @@ function ManEaterFlower:onCounterMatched(matchCount, combatState)
             matchCount, self.entangleCounterProgress_, COUNTER_PER_ENTANGLE))
     end
 
-    -- 广播进度更新，供 EnemyPanel 显示
+    -- 广播进度更新，供 EnemyPanel 显示（使用 entangle 专用字段，避免与岩石护体字段冲突）
     EventBus.emit("counter_progress_changed", {
-        enemyId   = "ManEaterFlower",
-        progress  = self.entangleCounterProgress_,
-        threshold = COUNTER_PER_ENTANGLE,
+        enemyId            = "ManEaterFlower",
+        entangleProgress   = self.entangleCounterProgress_,
+        entangleThreshold  = COUNTER_PER_ENTANGLE,
     })
 end
 

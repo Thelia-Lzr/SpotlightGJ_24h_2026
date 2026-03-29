@@ -130,8 +130,8 @@ function StoneGolem:toBattleConfig()
                 rockStacks, COUNTER_PER_LAYER),
         },
     }
-    -- 附加反制进度阈值信息，供 UI 层读取
-    config.counterPerLayer = COUNTER_PER_LAYER
+    -- 附加反制进度阈值信息，供 UI 层读取（必须用 counterPerRockLayer 以与缠绕区分）
+    config.counterPerRockLayer = COUNTER_PER_LAYER
     return config
 end
 
