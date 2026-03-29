@@ -437,7 +437,7 @@ function ShopScreen.createBottomBar_()
                 end,
                 children = {
                     UI.Label {
-                        text = "\u{79bb}\u{5f00}\u{5546}\u{5e97}",  -- 离开商店
+                        text = "\u{6682}\u{79bb}",  -- 暂离
                         fontSize = 13,
                         color = COLORS.textPrimary,
                         fontWeight = "bold",

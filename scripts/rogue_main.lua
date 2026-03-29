@@ -642,6 +642,11 @@ function ShowRogueScreen_()
                 print("[RogueMain] Forget water failed: " .. (reason or "unknown"))
             end
         end,
+        onShopDismiss = function(cardId)
+            PlayUISound_("click")
+            runManager_.currentShopCardId = cardId
+            runManager_:dismissShopCard()
+        end,
     })
 
     uiRoot_:AddChild(currentScreen_)

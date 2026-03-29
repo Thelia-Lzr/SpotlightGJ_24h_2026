@@ -468,6 +468,15 @@ function EventPool:selectCardById(cardId)
     return self:selectCard(index)
 end
 
+--- 通过 ID 查看一张卡牌（不移除、不消耗）
+---@param cardId string 卡牌唯一 ID
+---@return table|nil card
+function EventPool:peekCardById(cardId)
+    local index = self:findCardIndexById(cardId)
+    if not index then return nil end
+    return self.visibleCards[index]
+end
+
 --- 通过 ID 使用遗忘之水跳过一张卡牌
 ---@param cardId string 卡牌唯一 ID
 ---@return boolean success

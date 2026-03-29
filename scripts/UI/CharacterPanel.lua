@@ -980,6 +980,10 @@ function CharacterPanel.onValueChanged_(data)
         CharacterPanel.updateCharge_(data.newValue, data.oldValue)
     elseif data.field == "ultCharge" then
         CharacterPanel.updateUltCharge_(data.newValue, data.oldValue)
+    elseif data.field == "maxUltCharge" then
+        maxUltCharge_ = data.newValue
+        -- 用当前充能值刷新显示（分母已变）
+        CharacterPanel.updateUltCharge_(currentUltCharge_)
     end
 end
 

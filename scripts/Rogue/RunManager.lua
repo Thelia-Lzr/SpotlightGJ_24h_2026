@@ -105,6 +105,17 @@ end
 function RunManager:selectCardById(cardId)
     if self.state ~= RunManager.STATE_EVENT_SELECT then return end
 
+    -- 商店卡：先 peek 不移除，进入商店后暂离可反复进入
+    local peeked = self.eventPool:peekCardById(cardId)
+    if peeked and peeked.type == EventPool.TYPE_SHOP then
+        self.currentCard = peeked
+        self.currentShopCardId = cardId
+        print(string.format("[RunManager] Peek shop card by id(%s): %s", cardId, peeked.name))
+        self:enterShop()
+        return
+    end
+
+    -- 非商店卡：正常选择（移除并消耗）
     local card = self.eventPool:selectCardById(cardId)
     if not card then return end
 
@@ -116,8 +127,6 @@ function RunManager:selectCardById(cardId)
         self:startBattle_(card)
     elseif card.type == EventPool.TYPE_BOSS then
         self:startBattle_(card)
-    elseif card.type == EventPool.TYPE_SHOP then
-        self:enterShop()
     elseif card.type == EventPool.TYPE_REST then
         self:handleRest_(card)
     elseif card.type == EventPool.TYPE_EVENT then
@@ -497,17 +506,19 @@ end
 
 --- 进入商店时调用（生成商品 + 应用商人印记恢复）
 function RunManager:enterShop()
-    -- 生成商品
-    self.shopItems = self:generateShopItems_()
+    -- 首次进入才生成商品，暂离后重进保留已有商品
+    if not self.shopItems or #self.shopItems == 0 then
+        self.shopItems = self:generateShopItems_()
 
-    -- 商人印记：进入商店恢复 HP
-    local shopHeal = self:getShopHealAmount_()
-    if shopHeal > 0 then
-        local oldHp = self.playerHp
-        self.playerHp = math.min(self.maxHp, self.playerHp + shopHeal)
-        local healed = self.playerHp - oldHp
-        if healed > 0 then
-            print(string.format("[RunManager] Merchant mark healed %d HP", healed))
+        -- 商人印记：仅首次进入商店恢复 HP
+        local shopHeal = self:getShopHealAmount_()
+        if shopHeal > 0 then
+            local oldHp = self.playerHp
+            self.playerHp = math.min(self.maxHp, self.playerHp + shopHeal)
+            local healed = self.playerHp - oldHp
+            if healed > 0 then
+                print(string.format("[RunManager] Merchant mark healed %d HP", healed))
+            end
         end
     end
 
@@ -571,9 +582,22 @@ function RunManager:shopBuyItem(itemIndex)
     return false, "\u{672a}\u{77e5}\u{5546}\u{54c1}\u{7c7b}\u{578b}"
 end
 
---- 离开商店
+--- 暂离商店（保留商品，卡片留在地图上可再次进入）
 function RunManager:leaveShop()
+    -- 不清空 shopItems，下次进入保留
+    self:returnToEventSelect_()
+end
+
+--- 永久离开商店（消耗商店卡片，清空商品）
+function RunManager:dismissShopCard()
+    local cardId = self.currentShopCardId
+    if cardId then
+        -- 正式从事件池移除
+        self.eventPool:selectCardById(cardId)
+        self.currentShopCardId = nil
+    end
     self.shopItems = {}
+    self.currentCard = nil
     self:returnToEventSelect_()
 end
 

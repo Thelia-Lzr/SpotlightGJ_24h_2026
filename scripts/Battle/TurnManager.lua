@@ -261,29 +261,29 @@ end
 function TurnManager:tickEnemyTurn_(dt)
     self.enemyTurnTimer_ = self.enemyTurnTimer_ + dt
 
-    -- 阶段 0 → 1: 等待 0.5s 后执行普通攻击
-    if self.enemyTurnPhase_ == 0 and self.enemyTurnTimer_ >= 0.5 then
+    -- 阶段 0 → 1: 等待 0.3s 后执行普通攻击
+    if self.enemyTurnPhase_ == 0 and self.enemyTurnTimer_ >= 0.3 then
         self.enemyTurnPhase_ = 1
         self:enemyAttack_()
         return
     end
 
-    -- 阶段 1 → 2: 等待 0.8s 后推进技能充能
-    if self.enemyTurnPhase_ == 1 and self.enemyTurnTimer_ >= 1.3 then
+    -- 阶段 1 → 2: 等待 0.4s 后推进技能充能
+    if self.enemyTurnPhase_ == 1 and self.enemyTurnTimer_ >= 0.7 then
         self.enemyTurnPhase_ = 2
         self:enemyChargeSkills_()
         return
     end
 
-    -- 阶段 2 → 3: 等待 0.5s 后检查技能释放
-    if self.enemyTurnPhase_ == 2 and self.enemyTurnTimer_ >= 1.8 then
+    -- 阶段 2 → 3: 等待 0.3s 后检查技能释放
+    if self.enemyTurnPhase_ == 2 and self.enemyTurnTimer_ >= 1.0 then
         self.enemyTurnPhase_ = 3
         self:enemyUseSkills_()
         return
     end
 
-    -- 阶段 3 → 结束: 等待 0.5s 后结束敌人回合
-    if self.enemyTurnPhase_ == 3 and self.enemyTurnTimer_ >= 2.3 then
+    -- 阶段 3 → 结束: 等待 0.3s 后结束敌人回合
+    if self.enemyTurnPhase_ == 3 and self.enemyTurnTimer_ >= 1.3 then
         self.enemyTurnPhase_ = 4
         self:endEnemyTurn_()
         return
@@ -559,10 +559,18 @@ function TurnManager:notifyBattleStart(battleInfo)
 
     -- 回写 CombatState 的 maxUltCharge（ult_shard 会减少）
     if playerStats.ultMax and playerStats.ultMax ~= pValues.maxUltCharge then
+        local oldUltMax = pValues.maxUltCharge
         local newUltMax = math.max(1, math.floor(playerStats.ultMax))
         self.combatState_:getPlayer().maxUltCharge = newUltMax
         print(string.format("[TurnManager] on_battle_start: ultMax %g→%g",
-            pValues.maxUltCharge, newUltMax))
+            oldUltMax, newUltMax))
+        -- 通知 UI 同步 maxUltCharge 变化
+        EventBus.emit("combat_value_changed", {
+            target   = "player",
+            field    = "maxUltCharge",
+            oldValue = oldUltMax,
+            newValue = newUltMax,
+        })
     end
 
     print("[TurnManager] on_battle_start fired")

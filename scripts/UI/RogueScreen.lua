@@ -34,8 +34,9 @@ local statsBar_ = nil
 local restOverlay_ = nil
 
 -- 回调
-local onCardSelect_ = nil      -- function(index)
-local onForgetWater_ = nil     -- function(index)
+local onCardSelect_ = nil      -- function(cardId)
+local onForgetWater_ = nil     -- function(cardId)
+local onShopDismiss_ = nil     -- function(cardId) 永久离开商店
 local forgetMode_ = false      -- 遗忘之水选择模式
 local currentForgetWater_ = 0  -- 当前遗忘之水数量（refresh时同步）
 
@@ -71,6 +72,7 @@ local COLORS = {
 function RogueScreen.create(snapshot, callbacks)
     onCardSelect_  = callbacks.onCardSelect
     onForgetWater_ = callbacks.onForgetWater
+    onShopDismiss_ = callbacks.onShopDismiss
     forgetMode_    = false
 
     root_ = UI.Panel {
@@ -510,27 +512,60 @@ function RogueScreen.createCard_(card, index)
                         marginBottom = 12,
                     },
 
-                    -- 按钮
+                    -- 按钮区域
                     UI.Panel {
                         width = "100%",
-                        height = 34,
-                        backgroundColor = forgetMode_
-                            and COLORS.forgetActive
-                            or typeInfo.bgColor,
-                        borderRadius = 8,
-                        justifyContent = "center",
-                        alignItems = "center",
-                        children = {
-                            UI.Label {
-                                text = forgetMode_
-                                    and "\u{8df3}\u{8fc7}"   -- 跳过
-                                    or "\u{9009}\u{62e9}",    -- 选择
-                                fontSize = 13,
-                                color = { 255, 255, 255, 230 },
-                                fontWeight = "bold",
-                                textAlign = "center",
-                            },
-                        },
+                        gap = 6,
+                        children = (function()
+                            local btns = {}
+                            -- 主按钮（选择/跳过）
+                            btns[#btns + 1] = UI.Panel {
+                                width = "100%",
+                                height = 34,
+                                backgroundColor = forgetMode_
+                                    and COLORS.forgetActive
+                                    or typeInfo.bgColor,
+                                borderRadius = 8,
+                                justifyContent = "center",
+                                alignItems = "center",
+                                children = {
+                                    UI.Label {
+                                        text = forgetMode_
+                                            and "\u{8df3}\u{8fc7}"   -- 跳过
+                                            or "\u{9009}\u{62e9}",    -- 选择
+                                        fontSize = 13,
+                                        color = { 255, 255, 255, 230 },
+                                        fontWeight = "bold",
+                                        textAlign = "center",
+                                    },
+                                },
+                            }
+                            -- 商店卡额外的"离开"按钮
+                            if card.type == EventPool.TYPE_SHOP and not forgetMode_ then
+                                btns[#btns + 1] = UI.Panel {
+                                    width = "100%",
+                                    height = 30,
+                                    backgroundColor = { 80, 60, 60, 200 },
+                                    borderRadius = 8,
+                                    justifyContent = "center",
+                                    alignItems = "center",
+                                    cursor = "pointer",
+                                    onClick = function()
+                                        if onShopDismiss_ then onShopDismiss_(cardId) end
+                                    end,
+                                    children = {
+                                        UI.Label {
+                                            text = "\u{79bb}\u{5f00}",  -- 离开
+                                            fontSize = 12,
+                                            color = { 220, 180, 180, 230 },
+                                            fontWeight = "bold",
+                                            textAlign = "center",
+                                        },
+                                    },
+                                }
+                            end
+                            return btns
+                        end)(),
                     },
                 },
             },
