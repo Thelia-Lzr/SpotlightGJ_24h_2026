@@ -5,10 +5,11 @@
 -- 监听 EventBus 事件驱动 UI 更新
 -- ============================================================================
 
-local UI       = require("urhox-libs/UI")
-local Config   = require("Core.Config")
-local EventBus = require("Core.EventBus")
-local GemTypes = require("Data.GemTypes")
+local UI            = require("urhox-libs/UI")
+local Config        = require("Core.Config")
+local EventBus      = require("Core.EventBus")
+local GemTypes      = require("Data.GemTypes")
+local PlatformUtils = require("urhox-libs.Platform.PlatformUtils")
 
 local BoardView = {}
 
@@ -86,6 +87,23 @@ function BoardView.create(board, imageMap, boardInput)
     local boardW = board.cols * CELL_TOTAL - CELL_GAP + BOARD_PAD * 2
     local boardH = board.rows * CELL_TOTAL - CELL_GAP + BOARD_PAD * 2
 
+    -- 手机端棋盘自动适配：缩放至屏幕高度，保证逻辑高度 >= 360px
+    local mobileScale = nil
+    if PlatformUtils.IsMobilePlatform() then
+        local screenH = graphics:GetHeight() / graphics:GetDPR()
+        local screenW = graphics:GetWidth() / graphics:GetDPR()
+        -- 按屏幕高度缩放（flexbox 居中会自动产生上下等距 padding）
+        local scaleH = screenH / boardH
+        -- 确保不超出中栏宽度（64%）
+        local scaleW = (screenW * 0.64) / boardW
+        local s = math.min(scaleH, scaleW)
+        -- 保证棋盘逻辑高度不低于 360px
+        s = math.max(s, 360 / boardH)
+        if math.abs(s - 1.0) > 0.01 then
+            mobileScale = s
+        end
+    end
+
     -- 棋盘底板
     boardPanel_ = UI.Panel {
         id = "boardView",
@@ -95,6 +113,7 @@ function BoardView.create(board, imageMap, boardInput)
         backgroundSize = "cover",
         borderRadius = 8,
         overflow = "hidden",
+        scale = mobileScale,
     }
 
     -- 粒子覆盖层（在宝石之上，棋盘内部坐标系）
