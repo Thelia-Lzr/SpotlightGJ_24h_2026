@@ -42,7 +42,7 @@ local buffWidgets_ = {}
 ---@type table<string, boolean>
 local visibleBuffs_ = {}
 
--- 反制进度 UI 引用
+-- 反制进度 UI 引用（岩石护体）
 ---@type table|nil
 local counterProgressSection_ = nil
 ---@type table|nil
@@ -51,6 +51,26 @@ local counterProgressBar_ = nil
 local counterProgressLabel_ = nil
 ---@type number
 local counterThreshold_ = 0
+
+-- 反制进度 UI 引用（禁魔）
+---@type table|nil
+local silenceCounterSection_ = nil
+---@type table|nil
+local silenceCounterBar_ = nil
+---@type table|nil
+local silenceCounterLabel_ = nil
+---@type number
+local silenceCounterThreshold_ = 0
+
+-- 反制进度 UI 引用（缠绕）
+---@type table|nil
+local entangleCounterSection_ = nil
+---@type table|nil
+local entangleCounterBar_ = nil
+---@type table|nil
+local entangleCounterLabel_ = nil
+---@type number
+local entangleCounterThreshold_ = 0
 
 -- 缓存
 local enemyConfig_ = nil
@@ -68,7 +88,7 @@ local BUFF_DISPLAY = {
     rock_body = {
         icon        = "🪨",
         name        = "岩石护体",
-        desc        = "每层减少受到的伤害1点(可无限叠加)，每消除5颗反制宝石削减1层",
+        desc        = "每层减少受到的伤害1点(可无限叠加)，消除反制宝石可削减层数",
         tipColor    = { 180, 160, 120, 230 },
         color       = { 180, 160, 120, 255 },
         bgColor     = { 100, 80, 50, 60 },
@@ -362,7 +382,7 @@ function EnemyPanel.create(enemyData, combatState)
                 visible = false,
             },
 
-            -- 反制进度条（仅石像等有 counterPerLayer 的敌人显示）
+            -- 反制进度条：岩石护体（仅石像等有 counterPerLayer 的敌人显示）
             UI.Panel {
                 id = "enemyCounterProgressSection",
                 width = "90%",
@@ -372,7 +392,7 @@ function EnemyPanel.create(enemyData, combatState)
                 children = {
                     UI.Label {
                         id = "enemyCounterProgressTitle",
-                        text = "⛏ 反制进度",
+                        text = "⛏ 岩石护体反制",
                         fontSize = 9,
                         color = { 180, 160, 120, 200 },
                         textAlign = "center",
@@ -398,6 +418,88 @@ function EnemyPanel.create(enemyData, combatState)
                         text = "0/5",
                         fontSize = 9,
                         color = { 180, 160, 120, 180 },
+                        textAlign = "center",
+                    },
+                },
+            },
+
+            -- 反制进度条：禁魔（仅禁魔石像有 counterSilenceThreshold 时显示）
+            UI.Panel {
+                id = "enemySilenceCounterSection",
+                width = "90%",
+                flexDirection = "column",
+                gap = 2,
+                visible = false,
+                children = {
+                    UI.Label {
+                        id = "enemySilenceCounterTitle",
+                        text = "🔮 禁魔反制",
+                        fontSize = 9,
+                        color = { 160, 140, 200, 200 },
+                        textAlign = "center",
+                    },
+                    UI.Panel {
+                        width = "100%",
+                        height = 8,
+                        backgroundColor = { 35, 30, 50, 200 },
+                        borderRadius = 4,
+                        overflow = "hidden",
+                        children = {
+                            UI.Panel {
+                                id = "enemySilenceCounterBar",
+                                width = "0%",
+                                height = "100%",
+                                backgroundColor = { 160, 120, 220, 220 },
+                                borderRadius = 4,
+                            },
+                        },
+                    },
+                    UI.Label {
+                        id = "enemySilenceCounterLabel",
+                        text = "0/5",
+                        fontSize = 9,
+                        color = { 160, 140, 200, 180 },
+                        textAlign = "center",
+                    },
+                },
+            },
+
+            -- 反制进度条：缠绕（仅食人花有 counterPerLayer 且是缠绕型时显示）
+            UI.Panel {
+                id = "enemyEntangleCounterSection",
+                width = "90%",
+                flexDirection = "column",
+                gap = 2,
+                visible = false,
+                children = {
+                    UI.Label {
+                        id = "enemyEntangleCounterTitle",
+                        text = "🌿 反制缠绕",
+                        fontSize = 9,
+                        color = { 100, 200, 80, 200 },
+                        textAlign = "center",
+                    },
+                    UI.Panel {
+                        width = "100%",
+                        height = 8,
+                        backgroundColor = { 30, 50, 25, 200 },
+                        borderRadius = 4,
+                        overflow = "hidden",
+                        children = {
+                            UI.Panel {
+                                id = "enemyEntangleCounterBar",
+                                width = "0%",
+                                height = "100%",
+                                backgroundColor = { 100, 200, 80, 220 },
+                                borderRadius = 4,
+                            },
+                        },
+                    },
+                    UI.Label {
+                        id = "enemyEntangleCounterLabel",
+                        text = "0/4",
+                        fontSize = 9,
+                        color = { 100, 200, 80, 180 },
                         textAlign = "center",
                     },
                 },
@@ -446,16 +548,46 @@ function EnemyPanel.create(enemyData, combatState)
     nameLabel_   = root_:FindById("enemyName")
     buffSection_ = root_:FindById("enemyBuffSection")
 
-    -- 反制进度引用
+    -- 反制进度引用（岩石护体）
     counterProgressSection_ = root_:FindById("enemyCounterProgressSection")
     counterProgressBar_     = root_:FindById("enemyCounterProgressBar")
     counterProgressLabel_   = root_:FindById("enemyCounterProgressLabel")
 
-    -- 记录反制阈值（初始隐藏，只在有岩石护体 buff 时才显示）
-    counterThreshold_ = enemyData.counterPerLayer or 0
+    -- 反制进度引用（禁魔）
+    silenceCounterSection_ = root_:FindById("enemySilenceCounterSection")
+    silenceCounterBar_     = root_:FindById("enemySilenceCounterBar")
+    silenceCounterLabel_   = root_:FindById("enemySilenceCounterLabel")
+
+    -- 反制进度引用（缠绕）
+    entangleCounterSection_ = root_:FindById("enemyEntangleCounterSection")
+    entangleCounterBar_     = root_:FindById("enemyEntangleCounterBar")
+    entangleCounterLabel_   = root_:FindById("enemyEntangleCounterLabel")
+
+    -- 记录反制阈值（初始隐藏，只在有岩石护体/禁魔 buff 时才显示）
+    counterThreshold_ = enemyData.counterPerLayer or enemyData.counterPerRockLayer or 0
     if counterProgressLabel_ and counterThreshold_ > 0 then
         counterProgressLabel_:SetStyle({
             text = string.format("0/%d", counterThreshold_),
+        })
+    end
+
+    silenceCounterThreshold_ = enemyData.counterSilenceThreshold or 0
+    if silenceCounterLabel_ and silenceCounterThreshold_ > 0 then
+        silenceCounterLabel_:SetStyle({
+            text = string.format("0/%d", silenceCounterThreshold_),
+        })
+    end
+
+    -- 缠绕反制阈值（食人花的 counterPerLayer 用于缠绕反制）
+    -- 注意：食人花的 counterPerLayer 同时用于岩石护体和缠绕，这里区分
+    -- 如果敌人没有 counterPerRockLayer（不是石像系），counterPerLayer 用于缠绕
+    entangleCounterThreshold_ = 0
+    if enemyData.counterPerLayer and not enemyData.counterPerRockLayer then
+        entangleCounterThreshold_ = enemyData.counterPerLayer
+    end
+    if entangleCounterLabel_ and entangleCounterThreshold_ > 0 then
+        entangleCounterLabel_:SetStyle({
+            text = string.format("0/%d", entangleCounterThreshold_),
         })
     end
 
@@ -467,7 +599,9 @@ function EnemyPanel.create(enemyData, combatState)
     -- 监听事件
     EventBus.on("combat_value_changed", EnemyPanel.onValueChanged_)
     EventBus.on("buff_changed", EnemyPanel.onBuffChanged_)
+    EventBus.on("buff_changed", EnemyPanel.onPlayerBuffChanged_)
     EventBus.on("buff_expired", EnemyPanel.onBuffExpired_)
+    EventBus.on("buff_expired", EnemyPanel.onPlayerBuffExpired_)
     EventBus.on("counter_progress_changed", EnemyPanel.onCounterProgressChanged_)
 
     return root_
@@ -477,7 +611,9 @@ end
 function EnemyPanel.destroy()
     EventBus.off("combat_value_changed", EnemyPanel.onValueChanged_)
     EventBus.off("buff_changed", EnemyPanel.onBuffChanged_)
+    EventBus.off("buff_changed", EnemyPanel.onPlayerBuffChanged_)
     EventBus.off("buff_expired", EnemyPanel.onBuffExpired_)
+    EventBus.off("buff_expired", EnemyPanel.onPlayerBuffExpired_)
     EventBus.off("counter_progress_changed", EnemyPanel.onCounterProgressChanged_)
     root_ = nil
     hpBar_ = nil
@@ -495,6 +631,14 @@ function EnemyPanel.destroy()
     counterProgressBar_ = nil
     counterProgressLabel_ = nil
     counterThreshold_ = 0
+    silenceCounterSection_ = nil
+    silenceCounterBar_ = nil
+    silenceCounterLabel_ = nil
+    silenceCounterThreshold_ = 0
+    entangleCounterSection_ = nil
+    entangleCounterBar_ = nil
+    entangleCounterLabel_ = nil
+    entangleCounterThreshold_ = 0
     skillWidgets_ = {}
     skillCharges_ = {}
 end
@@ -810,9 +954,57 @@ function EnemyPanel.onBuffChanged_(data)
             end
         end
     end
+
+    -- 禁魔反制进度条：监听 player 上的 silence buff（也经由 enemy 面板处理）
+    -- 注意：silence buff 在 player 上，但反制进度条显示在 enemy 面板
 end
 
---- 响应 buff_expired 事件
+--- 响应 player 的 buff 变化（禁魔/缠绕反制进度条显示/隐藏）
+---@param data table { target, buffId, oldStacks, newStacks, delta }
+function EnemyPanel.onPlayerBuffChanged_(data)
+    if data.target ~= "player" then return end
+
+    local buffId = data.buffId
+    local newStacks = data.newStacks or 0
+
+    -- 禁魔反制进度条联动
+    if buffId == "silence" and silenceCounterThreshold_ > 0 and silenceCounterSection_ then
+        if newStacks > 0 then
+            silenceCounterSection_:SetStyle({ visible = true })
+        else
+            -- 禁魔解除：隐藏并重置进度条
+            silenceCounterSection_:SetStyle({ visible = false })
+            if silenceCounterBar_ then
+                silenceCounterBar_:SetStyle({ width = "0%" })
+            end
+            if silenceCounterLabel_ then
+                silenceCounterLabel_:SetStyle({
+                    text = string.format("0/%d", silenceCounterThreshold_),
+                })
+            end
+        end
+    end
+
+    -- 缠绕反制进度条联动
+    if buffId == "entangle" and entangleCounterThreshold_ > 0 and entangleCounterSection_ then
+        if newStacks > 0 then
+            entangleCounterSection_:SetStyle({ visible = true })
+        else
+            -- 缠绕解除：隐藏并重置进度条
+            entangleCounterSection_:SetStyle({ visible = false })
+            if entangleCounterBar_ then
+                entangleCounterBar_:SetStyle({ width = "0%" })
+            end
+            if entangleCounterLabel_ then
+                entangleCounterLabel_:SetStyle({
+                    text = string.format("0/%d", entangleCounterThreshold_),
+                })
+            end
+        end
+    end
+end
+
+--- 响应 buff_expired 事件（enemy 目标）
 ---@param data table { target, buffId }
 function EnemyPanel.onBuffExpired_(data)
     if data.target ~= "enemy" then return end
@@ -827,6 +1019,36 @@ function EnemyPanel.onBuffExpired_(data)
         if counterProgressLabel_ then
             counterProgressLabel_:SetStyle({
                 text = string.format("0/%d", counterThreshold_),
+            })
+        end
+    end
+end
+
+--- 响应 buff_expired 事件（player 目标 — 禁魔/缠绕反制进度条）
+---@param data table { target, buffId }
+function EnemyPanel.onPlayerBuffExpired_(data)
+    if data.target ~= "player" then return end
+
+    if data.buffId == "silence" and silenceCounterThreshold_ > 0 and silenceCounterSection_ then
+        silenceCounterSection_:SetStyle({ visible = false })
+        if silenceCounterBar_ then
+            silenceCounterBar_:SetStyle({ width = "0%" })
+        end
+        if silenceCounterLabel_ then
+            silenceCounterLabel_:SetStyle({
+                text = string.format("0/%d", silenceCounterThreshold_),
+            })
+        end
+    end
+
+    if data.buffId == "entangle" and entangleCounterThreshold_ > 0 and entangleCounterSection_ then
+        entangleCounterSection_:SetStyle({ visible = false })
+        if entangleCounterBar_ then
+            entangleCounterBar_:SetStyle({ width = "0%" })
+        end
+        if entangleCounterLabel_ then
+            entangleCounterLabel_:SetStyle({
+                text = string.format("0/%d", entangleCounterThreshold_),
             })
         end
     end
@@ -858,38 +1080,103 @@ end
 -- 反制进度更新
 -- ============================================================================
 
---- 响应 counter_progress_changed 事件
----@param data table { enemyId, progress, threshold }
+--- 响应 counter_progress_changed 事件（支持多种反制进度）
+---@param data table { enemyId, progress, threshold, rockProgress, rockThreshold, silenceProgress, silenceThreshold }
 function EnemyPanel.onCounterProgressChanged_(data)
-    if counterThreshold_ <= 0 then return end
+    -- 1. 岩石护体反制进度
+    if counterThreshold_ > 0 then
+        local progress  = data.rockProgress  or data.progress  or 0
+        local threshold = data.rockThreshold or data.threshold or counterThreshold_
+        local pct = math.min(1, progress / threshold)
 
-    local progress  = data.progress  or 0
-    local threshold = data.threshold or counterThreshold_
-    local pct = math.min(1, progress / threshold)
+        if counterProgressBar_ then
+            counterProgressBar_:SetStyle({
+                width = string.format("%.1f%%", pct * 100),
+            })
+        end
 
-    if counterProgressBar_ then
-        counterProgressBar_:SetStyle({
-            width = string.format("%.1f%%", pct * 100),
-        })
+        if counterProgressLabel_ then
+            counterProgressLabel_:SetStyle({
+                text = string.format("%d/%d", math.floor(progress), math.floor(threshold)),
+            })
+        end
+
+        -- 进度变化时播放脉冲动画
+        if counterProgressSection_ then
+            counterProgressSection_:Animate({
+                keyframes = {
+                    [0]   = { scale = 1.05 },
+                    [0.5] = { scale = 1.0 },
+                    [1]   = { scale = 1.0 },
+                },
+                duration = 0.2,
+                easing = "easeOut",
+            })
+        end
     end
 
-    if counterProgressLabel_ then
-        counterProgressLabel_:SetStyle({
-            text = string.format("%d/%d", math.floor(progress), math.floor(threshold)),
-        })
+    -- 2. 禁魔反制进度（仅禁魔石像有此数据）
+    if silenceCounterThreshold_ > 0 and data.silenceProgress then
+        local progress  = data.silenceProgress  or 0
+        local threshold = data.silenceThreshold or silenceCounterThreshold_
+        local pct = math.min(1, progress / threshold)
+
+        if silenceCounterBar_ then
+            silenceCounterBar_:SetStyle({
+                width = string.format("%.1f%%", pct * 100),
+            })
+        end
+
+        if silenceCounterLabel_ then
+            silenceCounterLabel_:SetStyle({
+                text = string.format("%d/%d", math.floor(progress), math.floor(threshold)),
+            })
+        end
+
+        -- 进度变化时播放脉冲动画
+        if silenceCounterSection_ then
+            silenceCounterSection_:Animate({
+                keyframes = {
+                    [0]   = { scale = 1.05 },
+                    [0.5] = { scale = 1.0 },
+                    [1]   = { scale = 1.0 },
+                },
+                duration = 0.2,
+                easing = "easeOut",
+            })
+        end
     end
 
-    -- 进度变化时播放脉冲动画
-    if counterProgressSection_ then
-        counterProgressSection_:Animate({
-            keyframes = {
-                [0]   = { scale = 1.05 },
-                [0.5] = { scale = 1.0 },
-                [1]   = { scale = 1.0 },
-            },
-            duration = 0.2,
-            easing = "easeOut",
-        })
+    -- 3. 缠绕反制进度（食人花）
+    if entangleCounterThreshold_ > 0 and data.enemyId == "ManEaterFlower" then
+        local progress  = data.progress  or 0
+        local threshold = data.threshold or entangleCounterThreshold_
+        local pct = math.min(1, progress / threshold)
+
+        if entangleCounterBar_ then
+            entangleCounterBar_:SetStyle({
+                width = string.format("%.1f%%", pct * 100),
+            })
+        end
+
+        if entangleCounterLabel_ then
+            entangleCounterLabel_:SetStyle({
+                text = string.format("%d/%d", math.floor(progress), math.floor(threshold)),
+            })
+        end
+
+        -- 进度变化时播放脉冲动画
+        if entangleCounterSection_ then
+            entangleCounterSection_:Animate({
+                keyframes = {
+                    [0]   = { scale = 1.05 },
+                    [0.5] = { scale = 1.0 },
+                    [1]   = { scale = 1.0 },
+                },
+                duration = 0.2,
+                easing = "easeOut",
+            })
+        end
     end
 end
 

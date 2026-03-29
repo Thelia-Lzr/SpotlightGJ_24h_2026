@@ -42,8 +42,28 @@ function MementoManager.new()
     -- 战斗内计数器（每场战斗重置）
     self.counters_ = {}
 
+    -- 外部子系统引用（由 main/rogue_main 注入，用于 Hook 上下文自动注入）
+    ---@type table|nil
+    self.combatState_ = nil
+    ---@type table|nil
+    self.buffSystem_ = nil
+
     print("[MementoManager] Initialized")
     return self
+end
+
+--- 注入 CombatState 引用（Hook 上下文自动注入用）
+---@param combatState table CombatState 实例
+function MementoManager:setCombatState(combatState)
+    self.combatState_ = combatState
+    print("[MementoManager] CombatState injected")
+end
+
+--- 注入 BuffSystem 引用（Hook 上下文自动注入用）
+---@param buffSystem table BuffSystem 实例
+function MementoManager:setBuffSystem(buffSystem)
+    self.buffSystem_ = buffSystem
+    print("[MementoManager] BuffSystem injected")
 end
 
 --- 销毁
@@ -52,6 +72,8 @@ function MementoManager:destroy()
     self.mementoHooks_ = {}
     self.equipped_ = {}
     self.counters_ = {}
+    self.combatState_ = nil
+    self.buffSystem_ = nil
     print("[MementoManager] Destroyed")
 end
 
@@ -123,6 +145,21 @@ end
 -- Hook 触发
 -- ============================================================================
 
+--- 向 context 注入公共子系统引用（combatState / buffSystem / mementoManager）
+--- 仅在 context 中尚未存在对应字段时注入，不覆盖调用方显式传入的值
+---@param context table Hook 上下文
+function MementoManager:enrichContext_(context)
+    if self.combatState_ and not context.combatState then
+        context.combatState = self.combatState_
+    end
+    if self.buffSystem_ and not context.buffSystem then
+        context.buffSystem = self.buffSystem_
+    end
+    if not context.mementoManager then
+        context.mementoManager = self
+    end
+end
+
 --- 触发 Hook（各子系统调用）
 --- 对于普通 Hook：依次调用所有回调
 --- 对于修正类 Hook：回调可返回修正值，链式叠加
@@ -134,6 +171,9 @@ function MementoManager:fireHook(hookName, context)
     if not list or #list == 0 then
         return nil
     end
+
+    -- 自动注入公共引用
+    self:enrichContext_(context)
 
     local result = nil
     local blocked = false
@@ -185,6 +225,9 @@ function MementoManager:fireModifierHook(hookName, context, modifyField)
         return context[modifyField] or 0
     end
 
+    -- 自动注入公共引用
+    self:enrichContext_(context)
+
     local currentValue = context[modifyField] or 0
 
     for _, entry in ipairs(list) do
@@ -225,10 +268,12 @@ function MementoManager:equip(mementoData)
 
     -- 如果纪念品定义了 hooks 字段，自动注册
     if mementoData.hooks then
-        local priority = RARITY_TO_PRIORITY[mementoData.rarity]
+        local defaultPriority = RARITY_TO_PRIORITY[mementoData.rarity]
             or MementoManager.PRIORITY.COMMON
         for _, hookDef in ipairs(mementoData.hooks) do
-            self:registerHook(hookDef.name, mementoData.id, hookDef.handler, priority)
+            -- hook 定义可通过 priority 字段覆盖默认品质优先级
+            local prio = hookDef.priority or defaultPriority
+            self:registerHook(hookDef.name, mementoData.id, hookDef.handler, prio)
         end
     end
 
@@ -275,12 +320,12 @@ end
 -- 战斗计数器（每场战斗重置）
 -- ============================================================================
 
---- 重置所有战斗内计数器
+--- 重置所有战斗内计数器（包括纪念品自定义计数器）
 function MementoManager:resetBattleCounters()
-    self.counters_ = {
-        totalCleared = 0,     -- 本场累计消除宝石数
-        firstSettled = false, -- 是否已经结算过第一次消除
-    }
+    -- 清空所有计数器（含纪念品自定义的），再设基础计数器
+    self.counters_ = {}
+    self.counters_.totalCleared = 0     -- 本场累计消除宝石数
+    self.counters_.firstSettled = false -- 是否已经结算过第一次消除
 end
 
 --- 获取计数器值

@@ -30,6 +30,7 @@ function CharacterBase.new(data)
     -- 立绘资源
     self.portraits    = data.portraits or {}
     self.portraitVine  = data.portraitVine or nil
+    self.portraitStone = data.portraitStone or nil
     self.avatar        = data.avatar or ""
 
     -- 技能充能上限
@@ -62,6 +63,7 @@ function CharacterBase:toBattleConfig()
         },
         portraits    = self.portraits,
         portraitVine  = self.portraitVine,
+        portraitStone = self.portraitStone,
         avatar        = self.avatar,
         -- 技能定义（供 UI 显示名称/描述）
         skillBattle   = self.skillBattle,

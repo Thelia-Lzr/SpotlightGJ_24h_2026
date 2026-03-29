@@ -179,6 +179,8 @@ function StartTestBattle()
 
     -- P3: 初始化 MementoManager 并注入到各子系统
     mementoManager_ = MementoManager.new()
+    mementoManager_:setCombatState(combatState_)
+    mementoManager_:setBuffSystem(buffSystem_)
     settlement_:setMementoManager(mementoManager_)
     combatState_:setMementoManager(mementoManager_)
     buffSystem_:setMementoManager(mementoManager_)
@@ -188,6 +190,7 @@ function StartTestBattle()
     turnManager_:setBoard(battle.board)
     turnManager_:setBuffSystem(buffSystem_)
     turnManager_:setMementoManager(mementoManager_)
+    turnManager_:setSettlement(settlement_)
 
     -- 通知战斗开始（重置计数器 + 触发 on_battle_start Hook）
     turnManager_:notifyBattleStart()
@@ -236,4 +239,7 @@ function HandleUpdate(eventType, eventData)
 
     -- 驱动 BattleAnimator 合并窗口
     BattleAnimator.tick(dt)
+
+    -- 驱动 BoardView 悬停 tooltip 计时
+    BoardView.tick(dt)
 end

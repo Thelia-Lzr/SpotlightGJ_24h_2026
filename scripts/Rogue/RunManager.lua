@@ -42,7 +42,10 @@ function RunManager.new(callbacks)
     self.coins     = 0
     self.mementos  = {}       -- 已获取纪念品 id 列表
     self.maxMementoSlots = 3  -- 第一章 3 个槽位
-    self.forgetWater = 1      -- 遗忘之水数量
+    self.forgetWater = 2   -- 开局2瓶遗忘之水
+
+    -- 商店购买的永久属性加成（不占纪念品栏位）
+    self.shopStatBoosts = { ATK = 0, DEF = 0, MAG = 0 }
 
     -- 事件池
     self.eventPool = nil
@@ -58,6 +61,11 @@ function RunManager.new(callbacks)
     self.battlesSinceLastMemento = 0
     -- 最近一次金币奖励数额（供 UI 显示）
     self.lastCoinReward = 0
+    -- 奖励来源标记（供 UI 显示不同标题）
+    self.rewardSource = "battle"  -- "battle" / "shrine" / "event"
+
+    -- 商店当前商品列表（进入商店时生成）
+    self.shopItems = {}
 
     return self
 end
@@ -71,7 +79,8 @@ function RunManager:startRun()
     self.coins     = 0
     self.mementos  = {}
     self.maxMementoSlots = 3
-    self.forgetWater = 1
+    self.forgetWater = 2   -- 开局2瓶遗忘之水
+    self.shopStatBoosts = { ATK = 0, DEF = 0, MAG = 0 }
     self.battlesWon = 0
     self.battlesSinceLastMemento = 0
     self.lastCoinReward = 0
@@ -91,7 +100,32 @@ function RunManager:startRun()
         self.chapter, self.eventPool.chapterName))
 end
 
---- 选择事件卡牌
+--- 通过 ID 选择事件卡牌（推荐，避免重复卡牌的索引歧义）
+---@param cardId string 卡牌唯一 ID
+function RunManager:selectCardById(cardId)
+    if self.state ~= RunManager.STATE_EVENT_SELECT then return end
+
+    local card = self.eventPool:selectCardById(cardId)
+    if not card then return end
+
+    self.currentCard = card
+    print(string.format("[RunManager] Selected card by id(%s): %s (%s)", cardId, card.name, card.type))
+
+    -- 根据事件类型分发
+    if card.type == EventPool.TYPE_BATTLE or card.type == EventPool.TYPE_ELITE then
+        self:startBattle_(card)
+    elseif card.type == EventPool.TYPE_BOSS then
+        self:startBattle_(card)
+    elseif card.type == EventPool.TYPE_SHOP then
+        self:enterShop()
+    elseif card.type == EventPool.TYPE_REST then
+        self:handleRest_(card)
+    elseif card.type == EventPool.TYPE_EVENT then
+        self:setState_(RunManager.STATE_RANDOM_EVENT)
+    end
+end
+
+--- 选择事件卡牌（保留兼容，内部仍可用）
 ---@param index number 卡牌索引（1-based）
 function RunManager:selectCard(index)
     if self.state ~= RunManager.STATE_EVENT_SELECT then return end
@@ -108,7 +142,7 @@ function RunManager:selectCard(index)
     elseif card.type == EventPool.TYPE_BOSS then
         self:startBattle_(card)
     elseif card.type == EventPool.TYPE_SHOP then
-        self:setState_(RunManager.STATE_SHOP)
+        self:enterShop()
     elseif card.type == EventPool.TYPE_REST then
         self:handleRest_(card)
     elseif card.type == EventPool.TYPE_EVENT then
@@ -116,7 +150,28 @@ function RunManager:selectCard(index)
     end
 end
 
---- 使用遗忘之水跳过卡牌
+--- 通过 ID 使用遗忘之水跳过卡牌（推荐）
+---@param cardId string 卡牌唯一 ID
+---@return boolean success
+---@return string|nil reason
+function RunManager:useForgetWaterById(cardId)
+    if self.state ~= RunManager.STATE_EVENT_SELECT then
+        return false, "wrong_state"
+    end
+    if self.forgetWater <= 0 then
+        return false, "no_forget_water"
+    end
+
+    local success, reason = self.eventPool:skipCardById(cardId)
+    if success then
+        self.forgetWater = self.forgetWater - 1
+        self:notifyUpdate_()
+        print(string.format("[RunManager] Used forget water by id(%s), remaining: %d", cardId, self.forgetWater))
+    end
+    return success, reason
+end
+
+--- 使用遗忘之水跳过卡牌（保留兼容）
 ---@param index number 卡牌索引
 ---@return boolean success
 ---@return string|nil reason
@@ -148,7 +203,7 @@ function RunManager:startBattle_(card)
 
     -- 通知外部启动战斗（由集成方实现）
     if self.callbacks.onBattleStart then
-        self.callbacks.onBattleStart(card.enemyId, card.type == "elite" or card.type == "boss")
+        self.callbacks.onBattleStart(card.enemyId, card.type == "elite" or card.type == "boss", card.type)
     end
 end
 
@@ -195,6 +250,7 @@ function RunManager:onBattleEnd(won, resultData)
 
             if giveMemento then
                 self.battlesSinceLastMemento = 0
+                self.rewardSource = "battle"
                 self:setState_(RunManager.STATE_REWARD)
             else
                 -- 仅金币奖励
@@ -223,28 +279,41 @@ function RunManager:generateRewardOptions()
     return MementoData.drawRandom(3, excludeIds)
 end
 
---- 选择纪念品奖励
+--- 选择纪念品奖励（三选一 + 超限丢弃模式）
 ---@param memento table 纪念品数据
----@param replaceIndex number|nil 替换已有纪念品的索引（栏满时）
-function RunManager:selectReward(memento, replaceIndex)
-    if #self.mementos >= self.maxMementoSlots then
-        -- 栏满，必须替换
-        if replaceIndex and replaceIndex >= 1 and replaceIndex <= #self.mementos then
-            print(string.format("[RunManager] Replaced memento: %s -> %s",
-                self.mementos[replaceIndex].name, memento.name))
-            self.mementos[replaceIndex] = memento
-        else
-            print("[RunManager] Slots full, reward skipped")
-        end
-    else
-        -- 直接添加
+---@param discardIndex number|nil 丢弃的纪念品索引：nil=无需丢弃直接获得，-1=丢弃新获得的（等于放弃），1~N=丢弃已有的第N个
+function RunManager:selectReward(memento, discardIndex)
+    if discardIndex == nil then
+        -- 栏未满，直接添加
         self.mementos[#self.mementos + 1] = memento
         print(string.format("[RunManager] Gained memento: %s (%d/%d)",
             memento.name, #self.mementos, self.maxMementoSlots))
-    end
+        -- 应用即时效果
+        self:applyMementoEffect_(memento)
 
-    -- 应用即时效果（如 stat boost）
-    self:applyMementoEffect_(memento)
+    elseif discardIndex == -1 then
+        -- 玩家选择丢弃新获得的纪念品（等于放弃这次奖励）
+        print(string.format("[RunManager] Discarded new memento: %s (kept all existing)",
+            memento.name))
+        -- 不添加，不应用效果
+
+    elseif discardIndex >= 1 and discardIndex <= #self.mementos then
+        -- 丢弃已有的第 discardIndex 个，然后添加新的
+        local discarded = self.mementos[discardIndex]
+        print(string.format("[RunManager] Discarded memento: %s, gained: %s",
+            discarded.name, memento.name))
+
+        -- 移除旧纪念品的即时效果（如 stat_boost）
+        self:removeMementoEffect_(discarded)
+
+        -- 替换
+        self.mementos[discardIndex] = memento
+
+        -- 应用新纪念品的即时效果
+        self:applyMementoEffect_(memento)
+    else
+        print("[RunManager] Invalid discard index, reward skipped")
+    end
 
     -- 返回事件选择
     self:returnToEventSelect_()
@@ -271,6 +340,20 @@ function RunManager:applyMementoEffect_(memento)
     end
 end
 
+--- 移除纪念品即时效果（丢弃时回退）
+---@param memento table
+function RunManager:removeMementoEffect_(memento)
+    local e = memento.effect
+    if not e then return end
+
+    if e.type == "stat_boost" then
+        if e.stat == "HP" then
+            self.maxHp = math.max(1, self.maxHp - e.value)
+            self.playerHp = math.min(self.playerHp, self.maxHp)
+        end
+    end
+end
+
 -- ============================================================================
 -- 休息 / 商店 / 随机事件
 -- ============================================================================
@@ -290,20 +373,207 @@ function RunManager:handleRest_(card)
     self:returnToEventSelect_()
 end
 
---- 处理商店购买
----@param itemId string 商品 ID
----@param cost number 花费
+-- ============================================================================
+-- 商店系统
+-- ============================================================================
+
+-- 属性名列表
+local STAT_TYPES = { "ATK", "DEF", "MAG" }
+local STAT_ICONS = {
+    ATK = "\u{2694}\u{fe0f}",
+    DEF = "\u{1f6e1}\u{fe0f}",
+    MAG = "\u{1f52e}",
+}
+local STAT_NAMES = {
+    ATK = "\u{653b}\u{51fb}\u{529b}",
+    DEF = "\u{9632}\u{5fa1}\u{529b}",
+    MAG = "\u{9b54}\u{6cd5}\u{529b}",
+}
+
+--- 获取玩家拥有的商店折扣（来自 shop_discount 纪念品）
+---@return number discount 折扣比例（0~1），0 表示无折扣
+function RunManager:getShopDiscount_()
+    local discount = 0
+    for _, m in ipairs(self.mementos) do
+        if m.effect and m.effect.type == "shop_discount" then
+            discount = discount + (m.effect.percent or 0)
+        end
+    end
+    return math.min(discount, 0.5)  -- 上限 50%
+end
+
+--- 应用折扣到价格
+---@param basePrice number
+---@return number
+function RunManager:applyDiscount_(basePrice)
+    local discount = self:getShopDiscount_()
+    return math.max(1, math.floor(basePrice * (1 - discount)))
+end
+
+--- 检查玩家是否持有 merchant_mark（商人印记）
+---@return number healAmount 进入商店恢复的 HP，0 表示无
+function RunManager:getShopHealAmount_()
+    local total = 0
+    for _, m in ipairs(self.mementos) do
+        if m.effect and m.effect.type == "shop_heal" then
+            total = total + (m.effect.value or 0)
+        end
+    end
+    return total
+end
+
+--- 生成商店商品列表
+---@return table[] shopItems
+function RunManager:generateShopItems_()
+    local items = {}
+
+    -- ① 属性提升 x2（随机选属性和值）
+    -- 第一个：+1，花 10 金
+    local stat1 = STAT_TYPES[math.random(1, #STAT_TYPES)]
+    items[#items + 1] = {
+        shopType  = "stat",
+        name      = string.format("%s +1", STAT_NAMES[stat1]),
+        desc      = string.format("%s %s +1", STAT_ICONS[stat1], STAT_NAMES[stat1]),
+        icon      = STAT_ICONS[stat1],
+        statType  = stat1,
+        statValue = 1,
+        price     = self:applyDiscount_(10),
+        sold      = false,
+    }
+    -- 第二个：+2，花 15 金
+    local stat2 = STAT_TYPES[math.random(1, #STAT_TYPES)]
+    items[#items + 1] = {
+        shopType  = "stat",
+        name      = string.format("%s +2", STAT_NAMES[stat2]),
+        desc      = string.format("%s %s +2", STAT_ICONS[stat2], STAT_NAMES[stat2]),
+        icon      = STAT_ICONS[stat2],
+        statType  = stat2,
+        statValue = 2,
+        price     = self:applyDiscount_(15),
+        sold      = false,
+    }
+
+    -- ② 随机纪念品 x1
+    local excludeIds = {}
+    for _, m in ipairs(self.mementos) do
+        excludeIds[#excludeIds + 1] = m.id
+    end
+    local mementoOptions = MementoData.drawRandom(1, excludeIds)
+    if #mementoOptions > 0 then
+        local mem = mementoOptions[1]
+        -- 售价 = value 的 50%~100%
+        local minPrice = math.floor(mem.value * 0.5)
+        local maxPrice = mem.value
+        local basePrice = math.random(minPrice, maxPrice)
+        items[#items + 1] = {
+            shopType  = "memento",
+            name      = mem.name,
+            desc      = mem.desc,
+            icon      = mem.icon or "\u{1f4e6}",
+            memento   = mem,
+            rarity    = mem.rarity,
+            price     = self:applyDiscount_(basePrice),
+            sold      = false,
+        }
+    end
+
+    -- ③ 遗忘之水 1~3 瓶（每瓶独立售卖，售价 3~7）
+    local waterCount = math.random(1, 3)
+    for w = 1, waterCount do
+        local waterPrice = math.random(3, 7)
+        items[#items + 1] = {
+            shopType  = "water",
+            name      = "\u{9057}\u{5fd8}\u{4e4b}\u{6c34}",
+            desc      = "\u{53ef}\u{8df3}\u{8fc7}\u{4e00}\u{5f20}\u{4e8b}\u{4ef6}\u{5361}\u{7247}",
+            icon      = "\u{1f4a7}",
+            waterAmount = 1,
+            price     = self:applyDiscount_(waterPrice),
+            sold      = false,
+        }
+    end
+
+    return items
+end
+
+--- 进入商店时调用（生成商品 + 应用商人印记恢复）
+function RunManager:enterShop()
+    -- 生成商品
+    self.shopItems = self:generateShopItems_()
+
+    -- 商人印记：进入商店恢复 HP
+    local shopHeal = self:getShopHealAmount_()
+    if shopHeal > 0 then
+        local oldHp = self.playerHp
+        self.playerHp = math.min(self.maxHp, self.playerHp + shopHeal)
+        local healed = self.playerHp - oldHp
+        if healed > 0 then
+            print(string.format("[RunManager] Merchant mark healed %d HP", healed))
+        end
+    end
+
+    self:setState_(RunManager.STATE_SHOP)
+end
+
+--- 购买商品
+---@param itemIndex number 商品索引（1-based）
 ---@return boolean success
-function RunManager:shopBuy(itemId, cost)
-    if self.coins < cost then return false end
-    self.coins = self.coins - cost
-    -- 具体商品效果（扩展点）
-    self:notifyUpdate_()
-    return true
+---@return string|nil message 提示消息
+function RunManager:shopBuyItem(itemIndex)
+    local item = self.shopItems[itemIndex]
+    if not item then return false, "\u{5546}\u{54c1}\u{4e0d}\u{5b58}\u{5728}" end
+    if item.sold then return false, "\u{5df2}\u{552e}\u{51fa}" end
+    if self.coins < item.price then return false, "\u{91d1}\u{5e01}\u{4e0d}\u{8db3}" end
+
+    -- 扣费
+    self.coins = self.coins - item.price
+    item.sold = true
+
+    -- 应用效果
+    if item.shopType == "stat" then
+        -- 属性提升：立即生效，永久保存（不占纪念品栏位）
+        if item.statType == "HP" then
+            -- HP 直接修改 RunManager 的 maxHp/playerHp
+            self.maxHp = self.maxHp + item.statValue
+            self.playerHp = self.playerHp + item.statValue
+        else
+            -- ATK/DEF/MAG 累积到 shopStatBoosts，战斗开始时应用
+            self.shopStatBoosts[item.statType] = (self.shopStatBoosts[item.statType] or 0) + item.statValue
+        end
+        print(string.format("[RunManager] Shop: bought %s +%d for %d coins (total shop boost: %s=%d)",
+            item.statType, item.statValue, item.price,
+            item.statType, item.statType == "HP" and self.maxHp or (self.shopStatBoosts[item.statType] or 0)))
+        return true, string.format("%s +%d\u{ff01}", STAT_NAMES[item.statType], item.statValue)
+
+    elseif item.shopType == "memento" then
+        -- 纪念品：检查栏位
+        if #self.mementos >= self.maxMementoSlots then
+            -- 退费，标记未售出
+            self.coins = self.coins + item.price
+            item.sold = false
+            return false, "\u{7eaa}\u{5ff5}\u{54c1}\u{680f}\u{5df2}\u{6ee1}\u{ff0c}\u{8bf7}\u{5148}\u{4e22}\u{5f03}\u{4e00}\u{4e2a}"
+        end
+        local mem = item.memento
+        self.mementos[#self.mementos + 1] = mem
+        self:applyMementoEffect_(mem)
+        print(string.format("[RunManager] Shop: bought memento [%s] for %d coins",
+            mem.name, item.price))
+        return true, string.format("\u{83b7}\u{5f97}\u{7eaa}\u{5ff5}\u{54c1}: %s", mem.name)
+
+    elseif item.shopType == "water" then
+        self.forgetWater = self.forgetWater + (item.waterAmount or 1)
+        self:notifyUpdate_()
+        print(string.format("[RunManager] Shop: bought forget water x%d for %d coins, total: %d",
+            item.waterAmount or 1, item.price, self.forgetWater))
+        return true, string.format("\u{9057}\u{5fd8}\u{4e4b}\u{6c34} +%d\u{ff08}\u{5171} %d\u{ff09}",
+            item.waterAmount or 1, self.forgetWater)
+    end
+
+    return false, "\u{672a}\u{77e5}\u{5546}\u{54c1}\u{7c7b}\u{578b}"
 end
 
 --- 离开商店
 function RunManager:leaveShop()
+    self.shopItems = {}
     self:returnToEventSelect_()
 end
 
@@ -327,6 +597,8 @@ function RunManager:handleEventChoice(choiceIndex)
     local effect = choice.effect
     if effect == "gain_coins" then
         self.coins = self.coins + (choice.value or 0)
+    elseif effect == "gain_hp" then
+        self.playerHp = math.min(self.maxHp, self.playerHp + (choice.value or 0))
     elseif effect == "lose_coins_gain_hp" then
         if self.coins >= (choice.coinCost or 0) then
             self.coins = self.coins - choice.coinCost
@@ -337,6 +609,13 @@ function RunManager:handleEventChoice(choiceIndex)
         self.coins = self.coins + (choice.coinGain or 0)
     elseif effect == "random_memento" then
         -- 给一个随机纪念品（进入奖励选择）
+        -- 根据事件卡判断来源（神祠 / 其他事件）
+        local cardName = self.currentCard and self.currentCard.name or ""
+        if cardName:find("神祠") or cardName:find("祈祷") then
+            self.rewardSource = "shrine"
+        else
+            self.rewardSource = "event"
+        end
         self:setState_(RunManager.STATE_REWARD)
         return
     end
@@ -349,31 +628,10 @@ end
 -- 章节流转
 -- ============================================================================
 
---- 章节通关
+--- 章节通关（第1章为最终章，打赢 Boss 即通关游戏）
 function RunManager:handleChapterClear_()
-    self.chapter = self.chapter + 1
-
-    -- 增加纪念品栏位
-    if self.chapter == 2 then
-        self.maxMementoSlots = 4
-    elseif self.chapter >= 3 then
-        self.maxMementoSlots = 5
-    end
-
-    -- 检查是否通关全部章节
-    if self.chapter > 3 then
-        self:setState_(RunManager.STATE_GAME_OVER)
-        print("[RunManager] Game Complete! All chapters cleared!")
-        return
-    end
-
-    -- 创建下一章事件池
-    self.eventPool = EventPool.new(self.chapter)
-    GameState.advanceChapter(self.eventPool.totalEvents)
-
     self:setState_(RunManager.STATE_CHAPTER_CLEAR)
-    print(string.format("[RunManager] Chapter %d: %s",
-        self.chapter, self.eventPool.chapterName))
+    print("[RunManager] Game Complete! Boss defeated, game cleared!")
 end
 
 --- 确认章节通关，进入下一章
@@ -427,6 +685,7 @@ function RunManager:getSnapshot()
         mementos    = self.mementos,
         maxSlots    = self.maxMementoSlots,
         forgetWater = self.forgetWater,
+        shopStatBoosts = self.shopStatBoosts,
         consumed    = self.eventPool and self.eventPool:getConsumedCount() or 0,
         total       = self.eventPool and self.eventPool.totalEvents or 0,
         remaining   = self.eventPool and self.eventPool:getRemainingCount() or 0,
@@ -435,6 +694,7 @@ function RunManager:getSnapshot()
         battlesWon  = self.battlesWon,
         lastCoinReward = self.lastCoinReward,
         battlesSinceLastMemento = self.battlesSinceLastMemento,
+        rewardSource = self.rewardSource,
     }
 end
 

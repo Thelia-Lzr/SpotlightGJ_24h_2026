@@ -3,9 +3,11 @@
 -- 横屏三栏 Flexbox 布局：左栏(自机) | 中栏(棋盘) | 右栏(敌机)
 -- ============================================================================
 
-local UI       = require("urhox-libs/UI")
-local Config   = require("Core.Config")
-local EventBus = require("Core.EventBus")
+local UI           = require("urhox-libs/UI")
+local Config       = require("Core.Config")
+local EventBus     = require("Core.EventBus")
+local MementoData  = require("Rogue.MementoData")
+local SkillTooltip = require("UI.SkillTooltip")
 
 local BattleScreen = {}
 
@@ -27,7 +29,46 @@ local boardContainer_ = nil
 local turnBanner_ = nil
 ---@type table|nil
 local turnBannerLabel_ = nil
+---@type table|nil
+local mementoBar_ = nil
 
+--- 创建带 tooltip 的纪念品图标（局内版）
+---@param m table 纪念品数据
+---@return table widget
+local function createMementoIcon(m)
+    local rarityColor = MementoData.RARITY_COLORS[m.rarity] or { 180, 180, 180, 255 }
+    local rarityBg = MementoData.RARITY_BG[m.rarity] or { 50, 50, 50, 200 }
+    local rarityName = MementoData.RARITY_NAMES[m.rarity] or "未知"
+
+    local iconPanel = UI.Panel {
+        width = 30,
+        height = 30,
+        backgroundColor = rarityBg,
+        borderRadius = 5,
+        borderWidth = 1,
+        borderColor = rarityColor,
+        justifyContent = "center",
+        alignItems = "center",
+        children = {
+            UI.Label {
+                text = m.icon or "?",
+                fontSize = 15,
+                textAlign = "center",
+            },
+        },
+    }
+
+    return SkillTooltip {
+        title = m.name or "纪念品",
+        desc = m.desc or "",
+        richDesc = {
+            { text = rarityName, color = rarityColor },
+        },
+        delay = 0.3,
+        maxWidth = 200,
+        children = { iconPanel },
+    }
+end
 
 --- 创建战斗界面
 ---@param battleConfig table BattleConfig
@@ -81,11 +122,30 @@ function BattleScreen.create(battleConfig, boardWidget)
                 alignItems = "center",
                 pointerEvents = "box-none",
                 children = {
+                    -- 纪念品栏（中间顶部）
+                    UI.Panel {
+                        id = "battleMementoBar",
+                        position = "absolute",
+                        top = 6,
+                        left = 0,
+                        right = 0,
+                        flexDirection = "row",
+                        justifyContent = "center",
+                        alignItems = "center",
+                        gap = 4,
+                        pointerEvents = "box-none",
+                        visible = false,
+                    },
+
+                    -- 棋盘容器
+                    boardWidget,
+
                     -- Combo 显示（浮层）—— shakeWrap 控制位移抖动，内部 label 控制缩放
+                    -- 放在 boardWidget 之后，确保渲染在棋盘和宝石上方
                     UI.Panel {
                         id = "comboShakeWrap",
                         position = "absolute",
-                        top = 20,
+                        top = 42,
                         left = 0,
                         right = 0,
                         pointerEvents = "none",
@@ -102,9 +162,6 @@ function BattleScreen.create(battleConfig, boardWidget)
                             },
                         },
                     },
-
-                    -- 棋盘容器
-                    boardWidget,
 
                     -- 底部信息栏
                     UI.Panel {
@@ -196,6 +253,7 @@ function BattleScreen.create(battleConfig, boardWidget)
     comboShakeWrap_ = root_:FindById("comboShakeWrap")
     comboLabel_     = root_:FindById("comboLabel")
     infoLabel_      = root_:FindById("infoLabel")
+    mementoBar_     = root_:FindById("battleMementoBar")
 
     -- 监听 combo 事件
     EventBus.on("gems_matched", BattleScreen.onGemsMatched_)
@@ -224,6 +282,23 @@ function BattleScreen.setEnemyPanel(widget)
     end
 end
 
+--- 设置纪念品栏数据（局内顶部显示）
+---@param mementos table[] 纪念品数据列表
+function BattleScreen.setMementos(mementos)
+    if not mementoBar_ then return end
+    mementoBar_:ClearChildren()
+
+    if not mementos or #mementos == 0 then
+        mementoBar_:SetVisible(false)
+        return
+    end
+
+    for _, m in ipairs(mementos) do
+        mementoBar_:AddChild(createMementoIcon(m))
+    end
+    mementoBar_:SetVisible(true)
+end
+
 --- 销毁
 function BattleScreen.destroy()
     EventBus.off("gems_matched", BattleScreen.onGemsMatched_)
@@ -237,6 +312,7 @@ function BattleScreen.destroy()
     infoLabel_ = nil
     turnBanner_ = nil
     turnBannerLabel_ = nil
+    mementoBar_ = nil
 end
 
 -- Combo 颜色分级
@@ -414,7 +490,7 @@ function BattleScreen.onTurnStateChanged_(data)
     local from = data.from
     if to == "ENEMY_TURN" then
         showTurnBanner("\u{654c}\u{602a}\u{56de}\u{5408}", "enemy")
-    elseif to == "PLAYER_INPUT" and from == "ENEMY_TURN" then
+    elseif to == "PLAYER_INPUT" and (from == "ENEMY_TURN" or from == "DAMAGE") then
         showTurnBanner("\u{73a9}\u{5bb6}\u{56de}\u{5408}", "player")
     end
 end

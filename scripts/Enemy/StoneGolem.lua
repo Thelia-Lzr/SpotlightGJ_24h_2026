@@ -3,7 +3,7 @@
 -- 第一章精英怪，高血量防御型
 -- 技能「大地震颤」：4 回合充能，30 伤害 + 叠加 3 层岩石护体
 -- 被动「岩石护体」：每层减伤 1（可无限叠加）
--- 反制宝石效果：每消除 20 颗反制宝石，削减 1 层岩石护体
+-- 反制宝石效果：每消除 3 颗反制宝石，削减 1 层岩石护体
 -- ============================================================================
 
 local EnemyBase = require("Enemy.EnemyBase")
@@ -13,7 +13,7 @@ local StoneGolem = {}
 StoneGolem.__index = StoneGolem
 setmetatable(StoneGolem, { __index = EnemyBase })
 
--- 静态角色数据
+-- 静态角色数据（普通版本）
 local STONEGOLEM_DATA = {
     id     = "StoneGolem",
     name   = "石像",
@@ -45,17 +45,56 @@ local STONEGOLEM_DATA = {
     },
 }
 
--- 大地震颤叠加护体层数
-local TREMOR_ROCK_STACKS = 3
+-- 精英版本数值调整
+local ELITE_OVERRIDES = {
+    HP     = math.floor(STONEGOLEM_DATA.HP * 1.4),   -- 血量 +40%
+    ATK    = 12,                                       -- 攻击力小幅提升
+    skills = {
+        {
+            name       = "大地震颤",
+            desc       = "造成 36 点伤害，并叠加 4 层岩石护体。",
+            maxCharge  = 4,
+            damage     = 36,                           -- 伤害 +20%
+        },
+    },
+}
 
--- 反制宝石消除：每累计消除 5 颗削减 1 层岩石护体
-local COUNTER_PER_LAYER = 5
+-- 大地震颤叠加护体层数（普通 / 精英）
+local TREMOR_ROCK_STACKS       = 3
+local ELITE_TREMOR_ROCK_STACKS = 4
+
+-- 反制宝石消除：每累计消除 3 颗削减 1 层岩石护体
+local COUNTER_PER_LAYER = 3
 
 --- 创建 StoneGolem 实例
+---@param isElite boolean|nil 是否为精英版本
 ---@return table
-function StoneGolem.new()
-    local self = EnemyBase.new(STONEGOLEM_DATA)
+function StoneGolem.new(isElite)
+    local data = STONEGOLEM_DATA
+    -- 精英版本：覆盖数值
+    if isElite then
+        data = {}
+        for k, v in pairs(STONEGOLEM_DATA) do
+            data[k] = v
+        end
+        data.id   = "Elite_StoneGolem"
+        data.name = "精英石像"
+        data.HP   = ELITE_OVERRIDES.HP
+        data.ATK  = ELITE_OVERRIDES.ATK
+        data.skills = ELITE_OVERRIDES.skills
+        data.portraits = {
+            "image/Elite_StoneGolem/Elite_StoneGolem_1.png",
+            "image/Elite_StoneGolem/Elite_StoneGolem_2.png",
+            "image/Elite_StoneGolem/Elite_StoneGolem_3.png",
+        }
+        data.avatar = "image/Elite_StoneGolem/Elite_StoneGolem_Avatar.png"
+        data.counterToken = "image/Elite_StoneGolem/Elite_StoneGolem_token.png"
+    end
+
+    local self = EnemyBase.new(data)
     setmetatable(self, StoneGolem)
+
+    self.isElite_ = isElite or false
 
     -- BuffSystem 引用（外部注入）
     self.buffSystem_ = nil
@@ -82,12 +121,13 @@ end
 ---@return table
 function StoneGolem:toBattleConfig()
     local config = EnemyBase.toBattleConfig(self)
+    local rockStacks = self.isElite_ and ELITE_TREMOR_ROCK_STACKS or TREMOR_ROCK_STACKS
     config.passives = {
         {
             name = "岩石护体",
             desc = string.format(
                 "每层减少受到的伤害 1 点（可无限叠加）。大地震颤叠加 %d 层；每消除 %d 颗反制宝石削减 1 层。",
-                TREMOR_ROCK_STACKS, COUNTER_PER_LAYER),
+                rockStacks, COUNTER_PER_LAYER),
         },
     }
     -- 附加反制进度阈值信息，供 UI 层读取
@@ -112,11 +152,12 @@ function StoneGolem:useSkill(index, combatState)
         combatState:applyDamage("player", damage, "enemy_skill_大地震颤")
     end
 
-    -- 2. 叠加岩石护体 buff
+    -- 2. 叠加岩石护体 buff（精英叠加更多层）
+    local rockStacks = self.isElite_ and ELITE_TREMOR_ROCK_STACKS or TREMOR_ROCK_STACKS
     local stacksAdded = 0
     if self.buffSystem_ then
-        self.buffSystem_:addStacks("enemy", "rock_body", TREMOR_ROCK_STACKS)
-        stacksAdded = TREMOR_ROCK_STACKS
+        self.buffSystem_:addStacks("enemy", "rock_body", rockStacks)
+        stacksAdded = rockStacks
     else
         print("[StoneGolem] WARNING: No BuffSystem reference, cannot add rock_body stacks")
     end
@@ -131,7 +172,7 @@ function StoneGolem:useSkill(index, combatState)
     }
 end
 
---- 覆盖：消除反制宝石 → 累计进度，每满 20 颗削减 1 层岩石护体
+--- 覆盖：消除反制宝石 → 累计进度，每满 3 颗削减 1 层岩石护体
 ---@param matchCount number 消除数量
 ---@param combatState table CombatState 实例
 function StoneGolem:onCounterMatched(matchCount, combatState)

@@ -89,6 +89,18 @@ end
 function CombatState:applyDamage(target, damage, source)
     if damage <= 0 then return end
 
+    -- Hook: on_player_incoming_damage（玩家受伤前的减伤修正）
+    if self.mementoManager_ and target == "player" then
+        damage = self.mementoManager_:fireModifierHook("on_player_incoming_damage", {
+            rawDamage   = damage,
+            source      = source,
+            playerHP    = self.player_.hp,
+            playerMaxHP = self.player_.maxHp,
+        }, "rawDamage")
+        damage = math.max(0, math.floor(damage))
+        if damage <= 0 then return end
+    end
+
     local values = (target == "player") and self.player_ or self.enemy_
     local remaining = damage
     local shieldAbsorbed = 0
@@ -116,13 +128,34 @@ function CombatState:applyDamage(target, damage, source)
 
     -- Hook: on_player_take_damage（玩家实际受到伤害后）
     if self.mementoManager_ and target == "player" then
-        self.mementoManager_:fireHook("on_player_take_damage", {
+        local result = self.mementoManager_:fireHook("on_player_take_damage", {
             rawDamage      = damage,
             actualDamage   = remaining,
             shieldAbsorbed = shieldAbsorbed,
             source         = source,
             currentHP      = values.hp,
         })
+        -- 处理纪念品返回的棋盘操作（如 thorns_aura 的 destroyRandomGems）
+        if result then
+            if result.destroyRandomGems then
+                EventBus.emit("memento_board_action", {
+                    action   = "destroy",
+                    count    = result.destroyRandomGems,
+                    gemType  = result.gemType or nil,
+                    source   = "on_player_take_damage",
+                })
+                print(string.format("[CombatState] Memento board action: destroy %d gems (type=%s)",
+                    result.destroyRandomGems, tostring(result.gemType)))
+            end
+            if result.spawnSpecialGem then
+                EventBus.emit("memento_board_action", {
+                    action      = "spawn",
+                    specialType = result.spawnSpecialGem,
+                    count       = result.count or 1,
+                    source      = "on_player_take_damage",
+                })
+            end
+        end
     end
 
     -- Hook: on_player_deal_damage（玩家对敌人造成伤害后）

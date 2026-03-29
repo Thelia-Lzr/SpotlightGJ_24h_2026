@@ -61,20 +61,21 @@ EventPool.TYPE_INFO = {
 local CHAPTER_CONFIGS = {
     [1] = {
         name = "\u{8ff7}\u{96fe}\u{68ee}\u{6797}",  -- 迷雾森林
-        totalEvents = 12,
-        bossInLast = 3,
+        totalEvents = 18,
+        bossInLast = 5,
         background = "image/backgrounds/bg_jungle_day.png",
         enemies = {
             normal = { "Slime", "ManEaterFlower" },
-            elite  = { "StoneGolem" },
+            elite  = { "StoneGolem", "ManEaterFlower", "SilenceStoneGolem" },
         },
-        -- 事件分布（不含 boss，boss 固定最后 3 张）
+        bossId = "Elite_SilenceStoneGolem",
+        -- 事件分布（不含 boss，boss 固定最后 5 张）
         distribution = {
-            { type = "battle", count = 5 },
-            { type = "elite",  count = 2 },
-            { type = "shop",   count = 1 },
-            { type = "event",  count = 2 },
-            { type = "rest",   count = 1 },
+            { type = "battle", count = 7 },
+            { type = "elite",  count = 3 },
+            { type = "shop",   count = 2 },
+            { type = "event",  count = 3 },
+            { type = "rest",   count = 2 },
         },
         -- 随机事件内容
         randomEvents = {
@@ -96,6 +97,15 @@ local CHAPTER_CONFIGS = {
                     { text = "\u{79bb}\u{5f00}", effect = "nothing" },
                 },
             },
+            {
+                name = "\u{8ff7}\u{8def}\u{7684}\u{7cbe}\u{7075}",  -- 迷路的精灵
+                desc = "\u{4e00}\u{53ea}\u{53d7}\u{4f24}\u{7684}\u{7cbe}\u{7075}\u{5411}\u{4f60}\u{6c42}\u{52a9}\u{2026}",
+                choices = {
+                    { text = "\u{6cbb}\u{7597}\u{5b83}", effect = "gain_hp", value = 20 },
+                    { text = "\u{4ea4}\u{6362}\u{5b9d}\u{7269}", effect = "gain_coins", value = 15 },
+                    { text = "\u{79bb}\u{5f00}", effect = "nothing" },
+                },
+            },
         },
     },
     [2] = {
@@ -105,7 +115,7 @@ local CHAPTER_CONFIGS = {
         background = "image/backgrounds/bg_cave.png",
         enemies = {
             normal = { "Slime", "ManEaterFlower" },
-            elite  = { "StoneGolem" },
+            elite  = { "StoneGolem", "ManEaterFlower" },
         },
         distribution = {
             { type = "battle", count = 6 },
@@ -117,6 +127,9 @@ local CHAPTER_CONFIGS = {
         randomEvents = {},
     },
 }
+
+-- 全局递增计数器，确保每张卡牌拥有唯一 ID（跨章节不重复）
+local nextCardUid_ = 1
 
 -- ============================================================================
 -- 构造与初始化
@@ -177,15 +190,99 @@ function EventPool:generatePool_()
 
     -- 3. 洗牌（但 Boss 固定在最后 bossInLast 张内）
     self:shuffleWithBossConstraint_()
+
+    -- 4. 保证起始 3 张中包含"古老神祠"
+    self:ensureShrineInOpening_()
+end
+
+--- 确保起始 3 张可见卡牌中包含一张"古老神祠"
+function EventPool:ensureShrineInOpening_()
+    -- 查找池中是否已有神祠卡
+    local shrineIdx = nil
+    for i, card in ipairs(self.pool) do
+        if card.name == "\u{53e4}\u{8001}\u{795e}\u{7960}" then  -- 古老神祠
+            shrineIdx = i
+            break
+        end
+    end
+
+    if shrineIdx and shrineIdx <= 3 then
+        -- 已在前 3 张，无需处理
+        return
+    end
+
+    if not shrineIdx then
+        -- 神祠未被随机到，手动创建一张
+        local shrineEvt = nil
+        for _, evt in ipairs(self.config.randomEvents or {}) do
+            if evt.name == "\u{53e4}\u{8001}\u{795e}\u{7960}" then
+                shrineEvt = evt
+                break
+            end
+        end
+        if not shrineEvt then return end  -- 当前章节无神祠配置则跳过
+
+        local uid = nextCardUid_
+        nextCardUid_ = nextCardUid_ + 1
+        local card = {
+            type = "event",
+            id   = string.format("evt_%d_%d", self.chapter, uid),
+            name = shrineEvt.name,
+            desc = shrineEvt.desc,
+            eventData = shrineEvt,
+        }
+        -- 在前 3 张中找一个可替换的位置（优先替换普通战斗）
+        local replaceIdx = nil
+        for i = 1, math.min(3, #self.pool) do
+            if self.pool[i].type == "battle" then
+                replaceIdx = i
+                break
+            end
+        end
+        -- 没有战斗卡则替换第一个非 boss、非精英的
+        if not replaceIdx then
+            for i = 1, math.min(3, #self.pool) do
+                if self.pool[i].type ~= "boss" and self.pool[i].type ~= "elite" then
+                    replaceIdx = i
+                    break
+                end
+            end
+        end
+        if replaceIdx then
+            self.pool[replaceIdx] = card
+        end
+    else
+        -- 神祠在后面，与前 3 张中一个非 boss/非精英卡交换
+        local swapIdx = nil
+        for i = 1, math.min(3, #self.pool) do
+            if self.pool[i].type == "battle" then
+                swapIdx = i
+                break
+            end
+        end
+        if not swapIdx then
+            for i = 1, math.min(3, #self.pool) do
+                if self.pool[i].type ~= "boss" and self.pool[i].type ~= "elite" then
+                    swapIdx = i
+                    break
+                end
+            end
+        end
+        if swapIdx then
+            self.pool[swapIdx], self.pool[shrineIdx] = self.pool[shrineIdx], self.pool[swapIdx]
+        end
+    end
 end
 
 --- 创建事件卡牌
 ---@param eventType string 事件类型
 ---@return table card
 function EventPool:createCard_(eventType)
+    local uid = nextCardUid_
+    nextCardUid_ = nextCardUid_ + 1
     local card = {
         type = eventType,
-        id   = string.format("evt_%d_%d", self.chapter, math.random(10000, 99999)),
+        id   = string.format("evt_%d_%d", self.chapter, uid),
     }
 
     if eventType == "battle" then
@@ -199,10 +296,11 @@ function EventPool:createCard_(eventType)
 
     elseif eventType == "elite" then
         local elites = self.config.enemies.elite
-        card.enemyId = elites[math.random(1, #elites)]
-        card.name = self:getEnemyName_(card.enemyId)
+        local baseId = elites[math.random(1, #elites)]
+        card.enemyId = "Elite_" .. baseId
+        card.name = "精英" .. self:getEnemyName_(baseId)
         card.desc = string.format(
-            "\u{5f3a}\u{5927}\u{7684} %s \u{6563}\u{53d1}\u{7740}\u{5a01}\u{538b}\u{ff01}",
+            "强大的 %s 散发着威压！",
             card.name)
 
     elseif eventType == "shop" then
@@ -229,7 +327,7 @@ function EventPool:createCard_(eventType)
     elseif eventType == "boss" then
         card.name = "BOSS"
         card.desc = "\u{5f3a}\u{5927}\u{7684}\u{654c}\u{4eba}\u{6b63}\u{5728}\u{7b49}\u{5f85}\u{2026}"
-        card.enemyId = "StoneGolem"  -- 第一章 Boss 暂用石像
+        card.enemyId = self.config.bossId or "Elite_StoneGolem"
     end
 
     return card
@@ -240,49 +338,91 @@ end
 ---@return string
 function EventPool:getEnemyName_(enemyId)
     local names = {
-        Slime          = "\u{53f2}\u{83b1}\u{59c6}",
-        StoneGolem     = "\u{77f3}\u{50cf}",
-        ManEaterFlower = "\u{98df}\u{4eba}\u{82b1}",
-        Scarecrow      = "\u{7a3b}\u{8349}\u{4eba}",
+        Slime              = "\u{53f2}\u{83b1}\u{59c6}",
+        StoneGolem         = "\u{77f3}\u{50cf}",
+        ManEaterFlower     = "\u{98df}\u{4eba}\u{82b1}",
+        Scarecrow          = "\u{7a3b}\u{8349}\u{4eba}",
+        SilenceStoneGolem  = "\u{7981}\u{9b54}\u{77f3}\u{50cf}",
     }
     return names[enemyId] or enemyId
 end
 
---- 洗牌（Boss 固定在最后 N 张内）
+--- 洗牌（Boss 固定在最后 N 张内，精英只出现在后半段）
 function EventPool:shuffleWithBossConstraint_()
-    -- 分离 Boss 和非 Boss
-    local nonBoss = {}
+    -- 分离 Boss、精英 和普通事件
+    local normal = {}
+    local elites = {}
     local boss = nil
     for _, card in ipairs(self.pool) do
         if card.type == "boss" then
             boss = card
+        elseif card.type == "elite" then
+            elites[#elites + 1] = card
         else
-            nonBoss[#nonBoss + 1] = card
+            normal[#normal + 1] = card
         end
     end
 
-    -- Fisher-Yates 洗牌非 Boss 部分
-    for i = #nonBoss, 2, -1 do
+    -- Fisher-Yates 洗牌普通部分
+    for i = #normal, 2, -1 do
         local j = math.random(1, i)
-        nonBoss[i], nonBoss[j] = nonBoss[j], nonBoss[i]
+        normal[i], normal[j] = normal[j], normal[i]
     end
 
-    -- 重建池：非 Boss 在前，Boss 在最后 bossInLast 范围内随机位置
-    self.pool = {}
-    local bossPos = #nonBoss + 1  -- Boss 默认在最后
-    if self.bossInLast > 1 then
-        local earliest = math.max(1, #nonBoss - self.bossInLast + 2)
-        bossPos = math.random(earliest, #nonBoss + 1)
+    -- 洗牌精英部分
+    for i = #elites, 2, -1 do
+        local j = math.random(1, i)
+        elites[i], elites[j] = elites[j], elites[i]
     end
 
+    -- 计算总数（不含 boss）
+    local totalNonBoss = #normal + #elites
+    -- 精英只出现在后半段：位置 >= halfPoint
+    local halfPoint = math.floor(totalNonBoss / 2) + 1
+
+    -- 构建非 Boss 序列：前半段放普通事件，后半段混入精英
+    local ordered = {}
+    -- 前半段：只放普通事件
+    local frontCount = halfPoint - 1
     local ni = 1
-    for i = 1, #nonBoss + 1 do
+    for _ = 1, math.min(frontCount, #normal) do
+        ordered[#ordered + 1] = normal[ni]
+        ni = ni + 1
+    end
+
+    -- 后半段：剩余普通 + 所有精英，混合后洗牌
+    local backHalf = {}
+    for i = ni, #normal do
+        backHalf[#backHalf + 1] = normal[i]
+    end
+    for _, e in ipairs(elites) do
+        backHalf[#backHalf + 1] = e
+    end
+    -- 洗牌后半段
+    for i = #backHalf, 2, -1 do
+        local j = math.random(1, i)
+        backHalf[i], backHalf[j] = backHalf[j], backHalf[i]
+    end
+    for _, card in ipairs(backHalf) do
+        ordered[#ordered + 1] = card
+    end
+
+    -- 插入 Boss（在最后 bossInLast 范围内随机位置）
+    self.pool = {}
+    local bossPos = #ordered + 1
+    if self.bossInLast > 1 then
+        local earliest = math.max(1, #ordered - self.bossInLast + 2)
+        bossPos = math.random(earliest, #ordered + 1)
+    end
+
+    local oi = 1
+    for i = 1, #ordered + 1 do
         if i == bossPos and boss then
             self.pool[#self.pool + 1] = boss
         else
-            if ni <= #nonBoss then
-                self.pool[#self.pool + 1] = nonBoss[ni]
-                ni = ni + 1
+            if oi <= #ordered then
+                self.pool[#self.pool + 1] = ordered[oi]
+                oi = oi + 1
             end
         end
     end
@@ -305,6 +445,37 @@ function EventPool:drawOne_()
     if #self.pool <= 0 then return end
     local card = table.remove(self.pool, 1)
     self.visibleCards[#self.visibleCards + 1] = card
+end
+
+--- 根据卡牌 ID 查找其在 visibleCards 中的索引
+---@param cardId string 卡牌唯一 ID
+---@return number|nil index 索引（1-based），未找到返回 nil
+function EventPool:findCardIndexById(cardId)
+    for i, card in ipairs(self.visibleCards) do
+        if card.id == cardId then
+            return i
+        end
+    end
+    return nil
+end
+
+--- 通过 ID 选择一张卡牌执行
+---@param cardId string 卡牌唯一 ID
+---@return table|nil card 被选中的卡牌
+function EventPool:selectCardById(cardId)
+    local index = self:findCardIndexById(cardId)
+    if not index then return nil end
+    return self:selectCard(index)
+end
+
+--- 通过 ID 使用遗忘之水跳过一张卡牌
+---@param cardId string 卡牌唯一 ID
+---@return boolean success
+---@return string|nil reason 失败原因
+function EventPool:skipCardById(cardId)
+    local index = self:findCardIndexById(cardId)
+    if not index then return false, "card_not_found" end
+    return self:skipCard(index)
 end
 
 --- 选择一张卡牌执行（移除并补位）

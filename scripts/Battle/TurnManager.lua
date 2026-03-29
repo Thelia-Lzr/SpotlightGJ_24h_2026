@@ -5,8 +5,9 @@
 -- P1: 接入 EnemyBase.doTurn()，添加敌方回合音效(E01-E05)
 -- ============================================================================
 
-local EventBus = require("Core.EventBus")
-local Config   = require("Core.Config")
+local EventBus          = require("Core.EventBus")
+local Config            = require("Core.Config")
+local BattleSceneManager = require("Battle.BattleSceneManager")
 
 local TurnManager = {}
 TurnManager.__index = TurnManager
@@ -51,6 +52,10 @@ function TurnManager.new(combatState, enemyPanel, battleConfig, boardInput)
     -- P3: MementoManager 引用（由 main.lua / rogue_main.lua 注入）
     ---@type table|nil
     self.mementoManager_ = nil
+
+    -- Settlement 引用（用于 on_battle_start hook 的属性回写）
+    ---@type table|nil
+    self.settlement_ = nil
 
     self:bindEvents_()
 
@@ -440,11 +445,7 @@ function TurnManager:endEnemyTurn_()
         })
     end
 
-    -- 回到玩家输入，解锁操作
-    self:setState_(TurnManager.STATE_PLAYER_INPUT)
-    if self.boardInput_ then
-        self.boardInput_:unlock()
-    end
+    -- 通知敌人回合结束（无论是否有纪念品级联，此事件都应触发）
     EventBus.emit("enemy_turn_end", { turn = self.turnCount_ })
 
     -- Hook: on_turn_start（玩家回合开始时）
@@ -457,6 +458,22 @@ function TurnManager:endEnemyTurn_()
             playerMaxHP = pv.maxHp,
             enemyHP     = ev.hp,
         })
+    end
+
+    -- 检查纪念品棋盘操作队列（如荆棘领域在受击时触发的消除）
+    if BattleSceneManager.hasPendingMementoActions() then
+        print("[TurnManager] Pending memento board actions, starting memento cascade")
+        -- 进入 ANIMATING 状态，级联完毕后走 returnToPlayerAfterCascade_ 回到 PLAYER_INPUT
+        self.returnToPlayerAfterCascade_ = true
+        self:setState_(TurnManager.STATE_ANIMATING)
+        BattleSceneManager.startMementoCascadeExternal()
+        return
+    end
+
+    -- 回到玩家输入，解锁操作
+    self:setState_(TurnManager.STATE_PLAYER_INPUT)
+    if self.boardInput_ then
+        self.boardInput_:unlock()
     end
 end
 
@@ -483,27 +500,71 @@ function TurnManager:setMementoManager(mementoManager)
     print("[TurnManager] MementoManager injected")
 end
 
+--- 注入 Settlement 引用（用于 on_battle_start hook 属性回写）
+---@param settlement table Settlement 实例
+function TurnManager:setSettlement(settlement)
+    self.settlement_ = settlement
+    print("[TurnManager] Settlement injected")
+end
+
 --- 通知战斗开始（棋盘初始化完成、第一回合前调用）
 --- Hook: on_battle_start
+--- 1. 从 Settlement 获取真实属性值填入 playerStats
+--- 2. 触发 hook，纪念品可修改 playerStats（如 glass_cannon ×2 ATK）
+--- 3. 将修改后的属性值回写 Settlement 和 CombatState
 ---@param battleInfo table|nil 额外战斗信息 { enemyType, chapter }
 function TurnManager:notifyBattleStart(battleInfo)
     if not self.mementoManager_ then return end
 
     local pValues = self.combatState_:getPlayer()
+
+    -- 从 Settlement 获取真实属性值（ATK/MAG/DEF/FOCUS）
+    local settlementStats = self.settlement_ and self.settlement_:getPlayerStats()
+        or { ATK = 0, MAG = 0, DEF = 0, FOCUS = 0 }
+
+    local playerStats = {
+        HP       = pValues.hp,
+        maxHP    = pValues.maxHp,
+        ATK      = settlementStats.ATK,
+        MAG      = settlementStats.MAG,
+        DEF      = settlementStats.DEF,
+        FOCUS    = settlementStats.FOCUS,
+        ultMax   = pValues.maxUltCharge,
+    }
+
     self.mementoManager_:resetBattleCounters()
     self.mementoManager_:fireHook("on_battle_start", {
         enemyName   = self.enemyInstance_ and self.enemyInstance_.name or "enemy",
         enemyType   = (battleInfo and battleInfo.enemyType) or "normal",
         chapter     = (battleInfo and battleInfo.chapter) or 1,
-        playerStats = {
-            HP       = pValues.hp,
-            maxHP    = pValues.maxHp,
-            ATK      = 0,  -- 由 Settlement 管理
-            MAG      = 0,
-            DEF      = 0,
-            FOCUS    = 0,
-        },
+        playerStats = playerStats,
     })
+
+    -- 回写 Settlement 缓存的属性（ATK/MAG/DEF/FOCUS）
+    if self.settlement_ then
+        self.settlement_:applyStatModifiers(playerStats)
+    end
+
+    -- 回写 CombatState 的 HP/maxHp（glass_cannon 会减半）
+    if playerStats.HP ~= pValues.hp or playerStats.maxHP ~= pValues.maxHp then
+        local newMaxHp = math.max(1, math.floor(playerStats.maxHP))
+        local newHp    = math.max(1, math.floor(playerStats.HP))
+        -- 确保 HP 不超过 maxHP
+        if newHp > newMaxHp then newHp = newMaxHp end
+        self.combatState_:getPlayer().maxHp = newMaxHp
+        self.combatState_:getPlayer().hp    = newHp
+        print(string.format("[TurnManager] on_battle_start: HP %g→%g, maxHP %g→%g",
+            pValues.hp, newHp, pValues.maxHp, newMaxHp))
+    end
+
+    -- 回写 CombatState 的 maxUltCharge（ult_shard 会减少）
+    if playerStats.ultMax and playerStats.ultMax ~= pValues.maxUltCharge then
+        local newUltMax = math.max(1, math.floor(playerStats.ultMax))
+        self.combatState_:getPlayer().maxUltCharge = newUltMax
+        print(string.format("[TurnManager] on_battle_start: ultMax %g→%g",
+            pValues.maxUltCharge, newUltMax))
+    end
+
     print("[TurnManager] on_battle_start fired")
 end
 

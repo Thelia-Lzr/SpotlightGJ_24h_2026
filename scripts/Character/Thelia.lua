@@ -24,7 +24,7 @@ local THELIA_DATA = {
     ATK   = 6,
     MAG   = 8,
     DEF   = 4,
-    FOCUS = 1.2,
+    FOCUS = 2,
 
     -- 充能上限
     maxCharge    = 7,   -- 战技「共振引爆」充能上限（会心>=50 时降为 5）
@@ -37,6 +37,7 @@ local THELIA_DATA = {
         "image/Thelia/Thelia_3.png",   -- 阶段3: HP 30%~0%
     },
     portraitVine = "image/Thelia/Thelia_vine.png",  -- 藤蔓缠绕状态立绘
+    portraitStone = "image/Thelia/Thelia_stone_debuff.png",  -- 禁魔状态立绘
     avatar = "image/Thelia/Thelia_Avatar.png",
 
     -- 技能定义（描述性数据，逻辑在方法中实现）
@@ -98,8 +99,8 @@ function Thelia:onAdjustGemCleared(sum, clearCount, combatState)
         combatState:apply("player", "hp", sum, "nano_repair")
     end
 
-    -- 2. 获得 max(0, sum - 2) 层纳米机械 buff
-    local nanoStacks = math.max(0, sum - 2)
+    -- 2. 获得 max(0, sum - 1) 层纳米机械 buff
+    local nanoStacks = math.max(0, sum - 1)
     if nanoStacks > 0 and self.buffSystem_ then
         self.buffSystem_:addStacks("player", "nanomachine", nanoStacks)
     end

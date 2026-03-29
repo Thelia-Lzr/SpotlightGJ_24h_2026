@@ -87,6 +87,37 @@ function Settlement:setMementoManager(mementoManager)
     print("[Settlement] MementoManager injected")
 end
 
+--- 应用来自 on_battle_start hook 的属性修正
+--- 将 hook 修改后的 ATK/MAG/DEF/FOCUS 回写到 Settlement 缓存
+---@param stats table { ATK, MAG, DEF, FOCUS }
+function Settlement:applyStatModifiers(stats)
+    if stats.ATK and stats.ATK > 0 then
+        self.playerATK_ = stats.ATK
+    end
+    if stats.MAG and stats.MAG > 0 then
+        self.playerMAG_ = stats.MAG
+    end
+    if stats.DEF and stats.DEF > 0 then
+        self.playerDEF_ = stats.DEF
+    end
+    if stats.FOCUS and stats.FOCUS > 0 then
+        self.playerFOCUS_ = stats.FOCUS
+    end
+    print(string.format("[Settlement] Stats updated: ATK=%g MAG=%g DEF=%g FOCUS=%g",
+        self.playerATK_, self.playerMAG_, self.playerDEF_, self.playerFOCUS_))
+end
+
+--- 获取当前缓存的玩家属性
+---@return table { ATK, MAG, DEF, FOCUS }
+function Settlement:getPlayerStats()
+    return {
+        ATK   = self.playerATK_,
+        MAG   = self.playerMAG_,
+        DEF   = self.playerDEF_,
+        FOCUS = self.playerFOCUS_,
+    }
+end
+
 -- ============================================================================
 -- 事件绑定
 -- ============================================================================
@@ -161,7 +192,7 @@ function Settlement:settle(matchedGems, combo)
                 gemType     = info.type,
                 clearMethod = info.clearMethod,
                 position    = { row = info.row, col = info.col },
-                isSpecial   = false,
+                isSpecial   = (info.special ~= nil and info.special ~= GemTypes.SPECIAL_NONE),
                 combo       = combo,
             })
         end
@@ -185,7 +216,7 @@ function Settlement:settle(matchedGems, combo)
     -- Hook: on_gems_settled（一组消除结算完毕）
     if self.mementoManager_ then
         for _, group in pairs(gemGroups) do
-            self.mementoManager_:fireHook("on_gems_settled", {
+            local result = self.mementoManager_:fireHook("on_gems_settled", {
                 gemType     = group.gemType,
                 count       = group.count,
                 clearMethod = group.clearMethod,
@@ -193,6 +224,10 @@ function Settlement:settle(matchedGems, combo)
                 totalShield = (group.gemType == GemTypes.DEFENSE) and group.totalValue or 0,
                 combo       = combo,
             })
+            -- 处理纪念品返回的棋盘操作（如 chain_ring 的 destroyRandomGems）
+            if result then
+                self:emitBoardAction_(result, "on_gems_settled")
+            end
         end
     end
 
@@ -205,10 +240,14 @@ function Settlement:settle(matchedGems, combo)
         local prevMark = math.floor(prevTotal / threshold)
         local newMark = math.floor(newTotal / threshold)
         if newMark > prevMark then
-            self.mementoManager_:fireHook("on_gem_cleared_counter", {
+            local result = self.mementoManager_:fireHook("on_gem_cleared_counter", {
                 totalCleared = newTotal,
                 threshold    = newMark * threshold,
             })
+            -- 处理纪念品返回的棋盘操作（如 gem_forge 的 spawnSpecialGem）
+            if result then
+                self:emitBoardAction_(result, "on_gem_cleared_counter")
+            end
         end
     end
 
@@ -425,7 +464,7 @@ function Settlement:calculateGemValue_(gemType, clearMethod)
         end
 
     elseif gemType == GemTypes.PLAYER_TOKEN then
-        local baseVal = 5
+        local baseVal = 1
         if matchLen then
             return baseVal * (Config.MATCH_MULTIPLIER[matchLen] or 1.0)
         else
@@ -434,6 +473,47 @@ function Settlement:calculateGemValue_(gemType, clearMethod)
 
     else
         return 1.0
+    end
+end
+
+-- ============================================================================
+-- 纪念品棋盘操作派发
+-- ============================================================================
+
+--- 将纪念品 Hook 返回的棋盘操作指令发射到 EventBus
+--- BattleSceneManager 监听 "memento_board_action" 并在 cascade 间隙执行
+---@param result table Hook 返回值（如 { destroyRandomGems=3, gemType="attack" }）
+---@param hookName string 来源 Hook 名称（调试用）
+function Settlement:emitBoardAction_(result, hookName)
+    if result.destroyRandomGems then
+        EventBus.emit("memento_board_action", {
+            action   = "destroy",
+            count    = result.destroyRandomGems,
+            gemType  = result.gemType or nil,  -- 可选：限定消除宝石类型
+            source   = hookName,
+        })
+        print(string.format("[Settlement] Memento board action: destroy %d gems (type=%s, hook=%s)",
+            result.destroyRandomGems, tostring(result.gemType), hookName))
+    end
+    if result.spawnSpecialGem then
+        EventBus.emit("memento_board_action", {
+            action      = "spawn",
+            specialType = result.spawnSpecialGem,
+            count       = result.count or 1,
+            source      = hookName,
+        })
+        print(string.format("[Settlement] Memento board action: spawn %s (hook=%s)",
+            tostring(result.spawnSpecialGem), hookName))
+    end
+    if result.spawnSpecialGems then
+        EventBus.emit("memento_board_action", {
+            action      = "spawn",
+            specialType = "random",
+            count       = result.spawnSpecialGems,
+            source      = hookName,
+        })
+        print(string.format("[Settlement] Memento board action: spawn %d specials (hook=%s)",
+            result.spawnSpecialGems, hookName))
     end
 end
 

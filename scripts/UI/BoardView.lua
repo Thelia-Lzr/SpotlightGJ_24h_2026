@@ -29,6 +29,38 @@ local particleLayer_ = nil
 ---@type table<number, table>  -- gemId → overlay widget
 local overlayWidgets_ = {}
 
+-- 宝石悬停 tooltip 状态
+---@type number|nil  悬停中的 gemId
+local hoverGemId_ = nil
+---@type number 悬停计时器
+local hoverTimer_ = 0
+---@type boolean tooltip 是否可见
+local hoverTipVisible_ = false
+---@type table|nil tooltip widget
+local hoverTipWidget_ = nil
+---@type table|nil tooltip label
+local hoverTipLabel_ = nil
+
+local HOVER_DELAY = 1.0  -- 1 秒后显示
+
+-- 宝石类型中文名称映射
+local GEM_TYPE_NAMES = {
+    [GemTypes.ATTACK]       = "攻击",
+    [GemTypes.DEFENSE]      = "防御",
+    [GemTypes.CRITICAL]     = "调整",
+    [GemTypes.ENEMY_TOKEN]  = "反制",
+    [GemTypes.PLAYER_TOKEN] = "充能",
+}
+
+-- 宝石类型对应颜色
+local GEM_TYPE_COLORS = {
+    [GemTypes.ATTACK]       = { 255, 100, 80, 255 },
+    [GemTypes.DEFENSE]      = { 80, 160, 255, 255 },
+    [GemTypes.CRITICAL]     = { 0, 200, 180, 255 },
+    [GemTypes.ENEMY_TOKEN]  = { 200, 80, 200, 255 },
+    [GemTypes.PLAYER_TOKEN] = { 255, 200, 50, 255 },
+}
+
 local CELL_SIZE    = Config.UI.GEM_SIZE
 local CELL_GAP     = Config.UI.GEM_GAP
 local CELL_TOTAL   = CELL_SIZE + CELL_GAP
@@ -98,6 +130,30 @@ function BoardView.create(board, imageMap, boardInput)
         end
     end
 
+    -- 宝石类型悬停 tooltip（绝对定位，初始隐藏）
+    hoverTipLabel_ = UI.Label {
+        text = "",
+        fontSize = 10,
+        fontWeight = "bold",
+        color = { 255, 255, 255, 255 },
+    }
+    hoverTipWidget_ = UI.Panel {
+        id = "gemTypeTip",
+        position = "absolute",
+        left = 0,
+        top = 0,
+        paddingLeft = 6, paddingRight = 6,
+        paddingTop = 3, paddingBottom = 3,
+        backgroundColor = { 0, 0, 0, 180 },
+        borderRadius = 4,
+        borderWidth = 1,
+        borderColor = { 255, 255, 255, 80 },
+        pointerEvents = "none",
+        visible = false,
+        children = { hoverTipLabel_ },
+    }
+    boardPanel_:AddChild(hoverTipWidget_)
+
     -- 监听事件
     EventBus.on("gem_selected", BoardView.onGemSelected_)
     EventBus.on("gem_deselected", BoardView.onGemDeselected_)
@@ -143,6 +199,13 @@ end
 --- 移除宝石 widget
 ---@param gemId number
 function BoardView.removeGemWidget(gemId)
+    -- 清理 hover 状态
+    if hoverGemId_ == gemId then
+        hoverGemId_ = nil
+        hoverTimer_ = 0
+        hoverTipVisible_ = false
+        if hoverTipWidget_ then hoverTipWidget_:SetVisible(false) end
+    end
     overlayWidgets_[gemId] = nil
     local w = gemWidgets_[gemId]
     if w then
@@ -159,6 +222,8 @@ function BoardView.moveGemWidget(gemId, row, col)
     local w = gemWidgets_[gemId]
     if w then
         local x, y = BoardView.getCellPosition(row, col)
+        w._left = x
+        w._top = y
         w:SetStyle({ left = x, top = y })
     end
 end
@@ -188,6 +253,11 @@ function BoardView.destroy()
     board_ = nil
     imageMap_ = nil
     boardInput_ = nil
+    hoverGemId_ = nil
+    hoverTimer_ = 0
+    hoverTipVisible_ = false
+    hoverTipWidget_ = nil
+    hoverTipLabel_ = nil
 end
 
 -- ============================================================================
@@ -199,8 +269,10 @@ function BoardView.createGemWidget_(gem)
     local x, y = BoardView.getCellPosition(gem.row, gem.col)
     local img = imageMap_[gem.type] or ""
 
+    local gemId = gem.id
+    local gemType = gem.type
     local w = UI.Panel {
-        id = "gem_" .. gem.id,
+        id = "gem_" .. gemId,
         position = "absolute",
         left = x,
         top = y,
@@ -215,8 +287,25 @@ function BoardView.createGemWidget_(gem)
                 boardInput_:onCellClicked(gem.row, gem.col, board_)
             end
         end,
+        onPointerEnter = function(self)
+            hoverGemId_ = gemId
+            hoverTimer_ = 0
+            hoverTipVisible_ = false
+            if hoverTipWidget_ then hoverTipWidget_:SetVisible(false) end
+        end,
+        onPointerLeave = function(self)
+            if hoverGemId_ == gemId then
+                hoverGemId_ = nil
+                hoverTimer_ = 0
+                hoverTipVisible_ = false
+                if hoverTipWidget_ then hoverTipWidget_:SetVisible(false) end
+            end
+        end,
     }
 
+    w._gemType = gemType  -- 存储类型供 hover tooltip 使用
+    w._left = x
+    w._top = y
     gemWidgets_[gem.id] = w
 
     -- 如果是特殊宝石，自动添加覆盖层
@@ -320,6 +409,48 @@ function BoardView.onFallbackGemCreated_(data)
     local gem = data.gem
     -- 创建 widget 并添加到棋盘面板
     BoardView.addGemWidget(gem)
+end
+
+--- 每帧更新 — 宝石悬停 tooltip 计时
+---@param dt number
+function BoardView.tick(dt)
+    if not hoverGemId_ then return end
+
+    local w = gemWidgets_[hoverGemId_]
+    if not w then
+        hoverGemId_ = nil
+        hoverTipVisible_ = false
+        if hoverTipWidget_ then hoverTipWidget_:SetVisible(false) end
+        return
+    end
+
+    if hoverTipVisible_ then return end  -- 已经显示，不再更新
+
+    hoverTimer_ = hoverTimer_ + dt
+    if hoverTimer_ >= HOVER_DELAY then
+        hoverTipVisible_ = true
+
+        -- 设置 tooltip 内容和颜色
+        local gemType = w._gemType
+        local typeName = GEM_TYPE_NAMES[gemType] or "未知"
+        local typeColor = GEM_TYPE_COLORS[gemType] or { 200, 200, 200, 255 }
+
+        if hoverTipLabel_ then
+            hoverTipLabel_:SetStyle({ text = typeName, color = typeColor })
+        end
+
+        -- 定位到宝石上方（读取宝石 widget 缓存的 left/top）
+        if hoverTipWidget_ then
+            local gx = w._left or 0
+            local gy = w._top or 0
+            -- tooltip 居中对齐在宝石上方
+            hoverTipWidget_:SetStyle({
+                left = gx + GEM_DISPLAY / 2 - 14,
+                top = gy - 18,
+            })
+            hoverTipWidget_:SetVisible(true)
+        end
+    end
 end
 
 return BoardView

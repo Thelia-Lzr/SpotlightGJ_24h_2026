@@ -9,6 +9,7 @@ local RunManager          = require("Rogue.RunManager")
 local EventPool           = require("Rogue.EventPool")
 local RogueScreen         = require("UI.RogueScreen")
 local RewardScreen        = require("UI.RewardScreen")
+local ShopScreen          = require("UI.ShopScreen")
 
 -- 战斗子系统
 local EnemyData           = require("Data.EnemyData")
@@ -55,10 +56,13 @@ local mementoManager_ = nil
 local SCREEN_ROGUE  = "rogue"
 local SCREEN_BATTLE = "battle"
 local SCREEN_REWARD = "reward"
+local SCREEN_SHOP   = "shop"
 local activeScreen_ = ""
 
 -- 当前战斗是否为精英/Boss
 local currentBattleIsElite_ = false
+-- 当前战斗类型（"battle"/"elite"/"boss"）
+local currentBattleType_ = "battle"
 -- 金币奖励弹窗
 ---@type table|nil
 local coinRewardPopup_ = nil
@@ -70,6 +74,115 @@ local uiSoundSource_ = nil
 -- 预加载音效资源
 ---@type table<string, Sound>
 local uiSounds_ = {}
+
+-- BGM 系统
+---@type SoundSource|nil
+local bgmSource_ = nil
+---@type string
+local currentBGM_ = ""
+local BGM_GAIN = 0.18  -- BGM 音量（较低，不盖过音效）
+local BGM_TRACKS = {
+    exploration   = "audio/bgm/exploration.ogg",
+    battle_normal = "audio/bgm/battle_normal.ogg",  -- 普通怪（史莱姆、食人花等）
+    battle_elite  = "audio/bgm/battle_elite.ogg",   -- 精英怪
+    battle_boss   = "audio/bgm/battle_boss.ogg",    -- Boss 战
+}
+
+--- 播放背景音乐（避免重复播放同一曲目）
+---@param trackName string BGM_TRACKS 的键（exploration / battle）
+local function PlayBGM_(trackName)
+    if currentBGM_ == trackName then return end
+
+    local path = BGM_TRACKS[trackName]
+    if not path then return end
+
+    local sound = cache:GetResource("Sound", path)
+    if not sound then
+        print("[BGM] Failed to load: " .. path)
+        return
+    end
+
+    sound.looped = true
+
+    if bgmSource_ then
+        bgmSource_:Play(sound)
+        bgmSource_.gain = BGM_GAIN
+    end
+
+    currentBGM_ = trackName
+    print("[BGM] Now playing: " .. trackName)
+end
+
+--- 停止背景音乐
+local function StopBGM_()
+    if bgmSource_ then
+        bgmSource_:Stop()
+    end
+    currentBGM_ = ""
+end
+
+--- 播放 UI 音效
+---@param name string 音效名称（uiSounds_ 的键）
+local function PlayUISound_(name)
+    local snd = uiSounds_[name]
+    if snd and uiSoundSource_ then
+        uiSoundSource_:Play(snd)
+    end
+end
+
+-- ============================================================================
+-- 属性计算辅助
+-- ============================================================================
+
+--- 计算玩家当前有效属性（基础 + 商店加成 + 纪念品加成）
+---@param snap table RunManager:getSnapshot()
+---@return table effectiveStats { ATK, DEF, MAG, FOCUS }
+---@return table bonuses { ATK, DEF, MAG } 总加成值（用于 UI 显示差值）
+local function ComputeEffectiveStats_(snap)
+    local theliaData = Thelia.getData()
+    local base = {
+        ATK   = theliaData.ATK,
+        DEF   = theliaData.DEF,
+        MAG   = theliaData.MAG,
+        FOCUS = theliaData.FOCUS,
+    }
+    local bonuses = { ATK = 0, DEF = 0, MAG = 0 }
+
+    -- 商店加成
+    if snap.shopStatBoosts then
+        for stat, value in pairs(snap.shopStatBoosts) do
+            if bonuses[stat] then
+                bonuses[stat] = bonuses[stat] + value
+            end
+        end
+    end
+
+    -- 纪念品加成
+    for _, m in ipairs(snap.mementos) do
+        local e = m.effect
+        if e and e.type == "stat_boost" and e.stat ~= "HP" and e.value then
+            if bonuses[e.stat] then
+                bonuses[e.stat] = bonuses[e.stat] + e.value
+            end
+        end
+    end
+
+    local effective = {
+        ATK   = base.ATK + bonuses.ATK,
+        DEF   = base.DEF + bonuses.DEF,
+        MAG   = base.MAG + bonuses.MAG,
+        FOCUS = base.FOCUS,
+    }
+    return effective, bonuses
+end
+
+--- 将有效属性注入到 snapshot 中（供 UI 显示）
+---@param snap table
+local function EnrichSnapshotWithStats_(snap)
+    local effective, bonuses = ComputeEffectiveStats_(snap)
+    snap.effectiveStats = effective
+    snap.statBonuses    = bonuses
+end
 
 -- ============================================================================
 -- 生命周期
@@ -104,9 +217,6 @@ function Start()
         onDataUpdate  = HandleDataUpdate,
     })
 
-    -- 开始新 Run
-    runManager_:startRun()
-
     -- 创建 UI 音效场景
     uiScene_ = Scene()
     local sfxNode = uiScene_:CreateChild("UISfx")
@@ -122,15 +232,28 @@ function Start()
         chapterClear = cache:GetResource("Sound", "audio/sfx/ui_chapter_clear.ogg"),
         gameOver    = cache:GetResource("Sound", "audio/sfx/ui_game_over.ogg"),
         fail        = cache:GetResource("Sound", "audio/sfx/common/board/b03_gem_swap_fail.ogg"),
+        gameStart   = cache:GetResource("Sound", "audio/sfx/ui_game_start.ogg"),
     }
+
+    -- 初始化 BGM 播放器
+    local bgmNode = uiScene_:CreateChild("BGM")
+    bgmSource_ = bgmNode:CreateComponent("SoundSource")
+    bgmSource_.soundType = SOUND_MUSIC
+    bgmSource_.gain = BGM_GAIN
 
     -- 订阅引擎事件
     SubscribeToEvent("Update", "HandleUpdate")
+
+    -- 开始新 Run（必须在音效系统初始化之后）
+    runManager_:startRun()
+    PlayUISound_("gameStart")
 
     print("=== Rogue Mode Started ===")
 end
 
 function Stop()
+    StopBGM_()
+    bgmSource_ = nil
     TeardownBattle_()
     if coinRewardPopup_ then
         coinRewardPopup_:Destroy()
@@ -138,6 +261,7 @@ function Stop()
     end
     RogueScreen.destroy()
     RewardScreen.destroy()
+    ShopScreen.destroy()
     EventBus.clear()
     UI.Shutdown()
     uiSounds_ = {}
@@ -146,19 +270,6 @@ function Stop()
     runManager_ = nil
     uiRoot_ = nil
     currentScreen_ = nil
-end
-
--- ============================================================================
--- UI 音效辅助
--- ============================================================================
-
---- 播放 UI 音效
----@param name string 音效名称（uiSounds_ 的键）
-local function PlayUISound_(name)
-    local snd = uiSounds_[name]
-    if snd and uiSoundSource_ then
-        uiSoundSource_:Play(snd)
-    end
 end
 
 -- ============================================================================
@@ -175,7 +286,8 @@ function HandleStateChange(newState, oldState)
         ShowRogueScreen_()
 
     elseif newState == RunManager.STATE_REWARD then
-        ShowRewardScreen_()
+        local snap = runManager_:getSnapshot()
+        ShowRewardScreen_(snap.rewardSource)
 
     elseif newState == RunManager.STATE_COIN_REWARD then
         ShowCoinRewardPopup_()
@@ -197,9 +309,7 @@ function HandleStateChange(newState, oldState)
         HandleRandomEvent_()
 
     elseif newState == RunManager.STATE_SHOP then
-        -- 商店：暂时直接跳过
-        print("[RogueMain] Shop (skipped - not yet implemented)")
-        runManager_:leaveShop()
+        ShowShopScreen_()
 
     elseif newState == RunManager.STATE_CHAPTER_CLEAR then
         HandleChapterClear_()
@@ -212,10 +322,12 @@ end
 --- 战斗开始回调 - 启动真实战斗
 ---@param enemyId string
 ---@param isEliteOrBoss boolean
-function HandleBattleStart(enemyId, isEliteOrBoss)
-    print(string.format("[RogueMain] Starting REAL battle: vs %s (elite/boss: %s)",
-        enemyId, tostring(isEliteOrBoss)))
+---@param cardType string "battle"|"elite"|"boss"
+function HandleBattleStart(enemyId, isEliteOrBoss, cardType)
+    print(string.format("[RogueMain] Starting REAL battle: vs %s (type: %s)",
+        enemyId, cardType or "battle"))
     currentBattleIsElite_ = isEliteOrBoss
+    currentBattleType_ = cardType or "battle"
     StartBattle_(enemyId)
 end
 
@@ -223,6 +335,7 @@ end
 function HandleDataUpdate()
     if activeScreen_ == SCREEN_ROGUE then
         local snap = runManager_:getSnapshot()
+        EnrichSnapshotWithStats_(snap)
         RogueScreen.refresh(snap)
     end
 end
@@ -236,6 +349,15 @@ end
 function StartBattle_(enemyId)
     -- 清除肉鸽界面
     ClearCurrentScreen_()
+
+    -- 根据战斗类型选择 BGM
+    local bgmKey = "battle_normal"
+    if currentBattleType_ == "boss" then
+        bgmKey = "battle_boss"
+    elseif currentBattleType_ == "elite" then
+        bgmKey = "battle_elite"
+    end
+    PlayBGM_(bgmKey)
 
     -- 创建角色实例
     local playerInstance = Thelia.new()
@@ -255,6 +377,30 @@ function StartBattle_(enemyId)
     -- 保留角色原始 maxHP，覆盖当前 HP 为 Run 中的实际血量
     playerConfig.stats.maxHP = playerConfig.stats.HP   -- 原始满血值作为上限
     playerConfig.stats.HP = snap.playerHp              -- 当前血量
+
+    -- 应用 stat_boost 类纪念品的累积效果到 playerConfig
+    for _, memento in ipairs(snap.mementos) do
+        local e = memento.effect
+        if e and e.type == "stat_boost" and e.stat and e.value then
+            if e.stat == "HP" then
+                -- HP 类 stat_boost 已由 RunManager.applyMementoEffect_ 处理 maxHp/playerHp
+                -- 此处同步 maxHP 到 playerConfig（RunManager 的 maxHp 已包含加成）
+                playerConfig.stats.maxHP = snap.maxHp
+                playerConfig.stats.HP = snap.playerHp
+            elseif playerConfig.stats[e.stat] then
+                playerConfig.stats[e.stat] = playerConfig.stats[e.stat] + e.value
+            end
+        end
+    end
+
+    -- 应用商店购买的永久属性加成（ATK/DEF/MAG）
+    if snap.shopStatBoosts then
+        for stat, value in pairs(snap.shopStatBoosts) do
+            if value > 0 and playerConfig.stats[stat] then
+                playerConfig.stats[stat] = playerConfig.stats[stat] + value
+            end
+        end
+    end
 
     local enemyConfig = enemyInstance:toBattleConfig()
 
@@ -308,6 +454,7 @@ function StartBattle_(enemyId)
     local screenWidget = BattleScreen.create(battleConfig, boardWidget)
     BattleScreen.setCharacterPanel(charPanelWidget)
     BattleScreen.setEnemyPanel(enemyPanelWidget)
+    BattleScreen.setMementos(snap.mementos)
 
     -- 8. 浮动数字覆盖层
     battleOverlay_ = UI.Panel {
@@ -344,6 +491,8 @@ function StartBattle_(enemyId)
 
     -- P3: 初始化 MementoManager 并注入到各子系统
     mementoManager_ = MementoManager.new()
+    mementoManager_:setCombatState(combatState_)
+    mementoManager_:setBuffSystem(buffSystem_)
     settlement_:setMementoManager(mementoManager_)
     combatState_:setMementoManager(mementoManager_)
     buffSystem_:setMementoManager(mementoManager_)
@@ -360,6 +509,7 @@ function StartBattle_(enemyId)
     turnManager_:setBoard(battle.board)
     turnManager_:setBuffSystem(buffSystem_)
     turnManager_:setMementoManager(mementoManager_)
+    turnManager_:setSettlement(settlement_)
 
     -- 通知战斗开始（重置计数器 + 触发 on_battle_start Hook）
     turnManager_:notifyBattleStart({
@@ -471,18 +621,21 @@ end
 --- 显示肉鸽事件选择界面
 function ShowRogueScreen_()
     ClearCurrentScreen_()
+    PlayBGM_("exploration")
 
     local snap = runManager_:getSnapshot()
+    EnrichSnapshotWithStats_(snap)
     currentScreen_ = RogueScreen.create(snap, {
-        onCardSelect = function(index)
+        onCardSelect = function(cardId)
             PlayUISound_("cardFlip")
-            runManager_:selectCard(index)
+            runManager_:selectCardById(cardId)
         end,
-        onForgetWater = function(index)
-            local success, reason = runManager_:useForgetWater(index)
+        onForgetWater = function(cardId)
+            local success, reason = runManager_:useForgetWaterById(cardId)
             if success then
                 PlayUISound_("click")
                 local newSnap = runManager_:getSnapshot()
+                EnrichSnapshotWithStats_(newSnap)
                 RogueScreen.refresh(newSnap)
             else
                 PlayUISound_("fail")
@@ -496,25 +649,75 @@ function ShowRogueScreen_()
 end
 
 --- 显示纪念品奖励选择界面
-function ShowRewardScreen_()
+---@param source string|nil 奖励来源："battle"(默认) / "shrine" / "event"
+function ShowRewardScreen_(source)
+    ClearCurrentScreen_()
     PlayUISound_("reward")
     local options = runManager_:generateRewardOptions()
     local snap = runManager_:getSnapshot()
 
+    -- 根据来源定制标题
+    source = source or "battle"
+    local config = {}
+    if source == "shrine" then
+        config.title    = "神祠祝福"
+        config.subtitle = "神祠赐予你一件纪念品，请选择"
+    elseif source == "event" then
+        config.title    = "意外收获"
+        config.subtitle = "你获得了一件纪念品，请选择"
+    else
+        config.title    = "战斗胜利！"
+        config.subtitle = "选择一件纪念品作为奖励"
+    end
+
     local rewardWidget = RewardScreen.create(options, snap.mementos, snap.maxSlots, {
-        onSelect = function(memento, replaceIndex)
+        onSelect = function(memento, discardIndex)
             PlayUISound_("reward")
-            runManager_:selectReward(memento, replaceIndex)
+            runManager_:selectReward(memento, discardIndex)
         end,
         onSkip = function()
             PlayUISound_("click")
             runManager_:skipReward()
         end,
-    })
+    }, config)
 
-    -- 叠加到根节点
+    currentScreen_ = rewardWidget
     uiRoot_:AddChild(rewardWidget)
     activeScreen_ = SCREEN_REWARD
+end
+
+--- 显示商店界面
+function ShowShopScreen_()
+    ClearCurrentScreen_()
+    PlayUISound_("click")
+
+    local snap = runManager_:getSnapshot()
+    local shopItems = runManager_.shopItems
+
+    currentScreen_ = ShopScreen.create(shopItems, snap.coins, {
+        onBuy = function(itemIndex)
+            local success, message = runManager_:shopBuyItem(itemIndex)
+            if success then
+                PlayUISound_("coin")
+            else
+                PlayUISound_("fail")
+            end
+            -- 显示提示消息
+            if message then
+                ShopScreen.showMessage(message, success)
+            end
+            -- 刷新商店界面（更新金币、商品状态）
+            local newSnap = runManager_:getSnapshot()
+            ShopScreen.refresh(runManager_.shopItems, newSnap.coins)
+        end,
+        onLeave = function()
+            PlayUISound_("click")
+            runManager_:leaveShop()
+        end,
+    })
+
+    uiRoot_:AddChild(currentScreen_)
+    activeScreen_ = SCREEN_SHOP
 end
 
 --- 显示金币奖励弹窗（战斗胜利但未获得纪念品时）
@@ -638,6 +841,7 @@ function ClearCurrentScreen_()
     end
     RogueScreen.destroy()
     RewardScreen.destroy()
+    ShopScreen.destroy()
     activeScreen_ = ""
 end
 
@@ -794,21 +998,21 @@ function HandleRandomEvent_()
     uiRoot_:AddChild(eventOverlay)
 end
 
---- 处理章节通关
+--- 处理章节通关（第1章即最终章，打赢 Boss 即通关游戏）
 function HandleChapterClear_()
     PlayUISound_("chapterClear")
     local snap = runManager_:getSnapshot()
 
     if activeScreen_ == SCREEN_ROGUE and currentScreen_ then
-        RogueScreen.showChapterClear(snap.chapter - 1, snap.chapterName, function()
+        RogueScreen.showChapterClear(snap.chapter, snap.chapterName, function()
             PlayUISound_("click")
-            runManager_:confirmChapterClear()
+            HandleGameOver_()
         end)
     else
         ShowRogueScreen_()
-        RogueScreen.showChapterClear(snap.chapter - 1, snap.chapterName, function()
+        RogueScreen.showChapterClear(snap.chapter, snap.chapterName, function()
             PlayUISound_("click")
-            runManager_:confirmChapterClear()
+            HandleGameOver_()
         end)
     end
 end
@@ -816,6 +1020,7 @@ end
 --- 处理游戏结束
 function HandleGameOver_()
     ClearCurrentScreen_()
+    StopBGM_()
     PlayUISound_("gameOver")
 
     local snap = runManager_:getSnapshot()
@@ -935,6 +1140,11 @@ battleEndResult_ = nil
 function HandleUpdate(eventType, eventData)
     local dt = eventData["TimeStep"]:GetFloat()
 
+    -- 驱动商店消息计时器
+    if activeScreen_ == SCREEN_SHOP then
+        ShopScreen.tick(dt)
+    end
+
     -- 驱动战斗子系统（仅在战斗中）
     if activeScreen_ == SCREEN_BATTLE then
         BattleSceneManager.tick(dt)
@@ -944,6 +1154,8 @@ function HandleUpdate(eventType, eventData)
         end
 
         BattleAnimator.tick(dt)
+
+        BoardView.tick(dt)
     end
 
     -- 战斗结束延迟处理

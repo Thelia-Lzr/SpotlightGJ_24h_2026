@@ -39,6 +39,7 @@ function BattleSceneManager.enterBattle(battleConfig)
     self.animQueue = AnimQueue.new()
     self.isProcessing = false  -- 正在处理 cascade
     self.pendingActions_ = {}  -- 延迟到下一帧执行的回调队列
+    self.mementoPendingActions_ = {}  -- 纪念品棋盘操作队列
 
     -- 初始化棋盘
     self.board:init()
@@ -121,6 +122,14 @@ function BattleSceneManager:bindEvents_()
         self:startSkillCascade_()
     end
     EventBus.on("player_skill_cascade", self.onSkillCascade_)
+
+    -- 纪念品棋盘操作：收集到队列中，等 cascade 间隙执行
+    self.onMementoBoardAction_ = function(data)
+        self.mementoPendingActions_[#self.mementoPendingActions_ + 1] = data
+        print(string.format("[BattleScene] Queued memento action: %s (source=%s)",
+            data.action, data.source or "?"))
+    end
+    EventBus.on("memento_board_action", self.onMementoBoardAction_)
 end
 
 function BattleSceneManager:unbindEvents_()
@@ -129,6 +138,9 @@ function BattleSceneManager:unbindEvents_()
     end
     if self.onSkillCascade_ then
         EventBus.off("player_skill_cascade", self.onSkillCascade_)
+    end
+    if self.onMementoBoardAction_ then
+        EventBus.off("memento_board_action", self.onMementoBoardAction_)
     end
 end
 
@@ -174,7 +186,14 @@ function BattleSceneManager:startCascade_()
     local matches = MatchSolver.findMatches(self.board)
 
     if #matches == 0 then
-        -- 无更多匹配，回合结束
+        -- 无更多匹配 → 检查纪念品操作队列
+        if #self.mementoPendingActions_ > 0 then
+            print(string.format("[BattleScene] No matches, but %d memento actions pending",
+                #self.mementoPendingActions_))
+            self:startMementoCascade_()
+            return
+        end
+        -- 无纪念品操作，回合结束
         self.isProcessing = false
         self.input:unlock()
         self.swapTarget_ = nil
@@ -412,17 +431,29 @@ function BattleSceneManager:startSkillCascade_()
     self.input:clearSelection()
     self.combo = 0
 
-    -- ① 收集场上被触发的特殊宝石（未被标记移除的特殊宝石 = 引爆源）
+    -- ① 收集被标记移除的特殊宝石 → 触发其附魔效果
     local triggeredSpecials = {}
     for r = 1, self.board.rows do
         for c = 1, self.board.cols do
             local gem = self.board:getGem(r, c)
             if gem and gem.special ~= GemTypes.SPECIAL_NONE
-                and not gem.markedForRemoval then
+                and gem.markedForRemoval then
                 triggeredSpecials[#triggeredSpecials + 1] = {
                     gem = gem,
                     targets = SpecialGem.computeTriggerTargets(self.board, gem),
                 }
+            end
+        end
+    end
+
+    -- ①.5 连锁解析：触发的特殊宝石消除额外格子
+    if #triggeredSpecials > 0 then
+        local chainClearSet = SpecialGem.resolveChain(self.board, triggeredSpecials)
+        for _, cell in pairs(chainClearSet) do
+            local gem = self.board:getGem(cell.row, cell.col)
+            if gem and not gem.markedForRemoval then
+                gem.markedForRemoval = true
+                gem.clearMethod = GemTypes.CLEAR_INDIRECT
             end
         end
     end
@@ -514,6 +545,250 @@ function BattleSceneManager:startSkillCascade_()
     else
         proceedToRemove()
     end
+end
+
+-- ============================================================================
+-- 纪念品额外级联（Memento Cascade）
+-- 纪念品 hook 返回的棋盘操作（消除/生成宝石）作为额外行动回合执行
+-- ============================================================================
+
+--- 执行纪念品棋盘操作队列，然后启动级联
+function BattleSceneManager:startMementoCascade_()
+    -- 取出并清空队列（避免执行过程中新入队的操作立即执行）
+    local actions = self.mementoPendingActions_
+    self.mementoPendingActions_ = {}
+
+    local hasMarked = false
+
+    for _, action in ipairs(actions) do
+        if action.action == "destroy" then
+            local destroyed = self:mementoDestroyGems_(action.count, action.gemType)
+            if destroyed > 0 then
+                hasMarked = true
+            end
+        elseif action.action == "spawn" then
+            self:mementoSpawnSpecial_(action.specialType, action.count or 1)
+        end
+    end
+
+    -- 如果没有宝石被标记消除，直接检查是否还有更多操作
+    if not hasMarked then
+        -- spawn 操作不触发级联，但可能使后续匹配出现新的 match
+        -- 直接重启 cascade 检查
+        self:startCascade_()
+        return
+    end
+
+    -- 有宝石被标记消除 → 走 skill cascade 流程（复用已有逻辑）
+    self.combo = self.combo + 1
+
+    -- 扫描被标记移除的特殊宝石 → 触发其附魔效果
+    local triggeredSpecials = {}
+    for r = 1, self.board.rows do
+        for c = 1, self.board.cols do
+            local gem = self.board:getGem(r, c)
+            if gem and gem.markedForRemoval
+                and gem.special ~= GemTypes.SPECIAL_NONE then
+                triggeredSpecials[#triggeredSpecials + 1] = {
+                    gem = gem,
+                    targets = SpecialGem.computeTriggerTargets(self.board, gem),
+                }
+            end
+        end
+    end
+
+    -- 连锁解析：触发的特殊宝石消除额外格子
+    if #triggeredSpecials > 0 then
+        local chainClearSet = SpecialGem.resolveChain(self.board, triggeredSpecials)
+        for _, cell in pairs(chainClearSet) do
+            local gem = self.board:getGem(cell.row, cell.col)
+            if gem and not gem.markedForRemoval then
+                gem.markedForRemoval = true
+                gem.clearMethod = GemTypes.CLEAR_INDIRECT
+            end
+        end
+    end
+
+    -- 收集被标记的宝石
+    local matchedGems = {}
+    for r = 1, self.board.rows do
+        for c = 1, self.board.cols do
+            local gem = self.board:getGem(r, c)
+            if gem and gem.markedForRemoval then
+                matchedGems[gem.id] = {
+                    row = r, col = c,
+                    type = gem.type,
+                    special = gem.special,
+                    clearMethod = gem.clearMethod,
+                }
+            end
+        end
+    end
+
+    -- 通知 UI
+    EventBus.emit("gems_matched", {
+        matches = {},
+        matchedGems = matchedGems,
+        combo = self.combo,
+        maxMatchLength = 0,
+    })
+
+    -- 消除流程
+    local function proceedToRemove()
+        EventBus.emit("request_remove_anim", {
+            matchedGems = matchedGems,
+            combo = self.combo,
+            maxMatchLength = 0,
+            onComplete = function()
+                self:defer_(function()
+                    EventBus.emit("gems_removed", {
+                        matchedGems = matchedGems,
+                        combo = self.combo,
+                    })
+
+                    self.board:removeMarked()
+
+                    local drops = self.board:applyGravity()
+                    local newGems = self.board:fillEmpty()
+
+                    EventBus.emit("request_drop_anim", {
+                        drops = drops,
+                        newGems = newGems,
+                        onComplete = function()
+                            self:defer_(function()
+                                self:startCascade_()
+                            end)
+                        end,
+                    })
+                end)
+            end,
+        })
+    end
+
+    -- 先播放特殊宝石触发动画（如有），再进入消除
+    if #triggeredSpecials > 0 then
+        EventBus.emit("request_special_trigger_anim", {
+            triggeredSpecials = triggeredSpecials,
+            onComplete = function()
+                self:defer_(proceedToRemove)
+            end,
+        })
+    else
+        proceedToRemove()
+    end
+end
+
+--- 随机消除棋盘上的宝石（标记 markedForRemoval）
+---@param count number 消除数量
+---@param gemType string|nil 限定宝石类型（nil 表示任意）
+---@return number 实际标记数量
+function BattleSceneManager:mementoDestroyGems_(count, gemType)
+    local positions = {}
+    for r = 1, self.board.rows do
+        for c = 1, self.board.cols do
+            local gem = self.board:getGem(r, c)
+            if gem and not gem.markedForRemoval then
+                if not gemType or gem.type == gemType then
+                    positions[#positions + 1] = { r = r, c = c }
+                end
+            end
+        end
+    end
+
+    local toDestroy = math.min(count, #positions)
+    if toDestroy <= 0 then return 0 end
+
+    -- Fisher-Yates 洗牌
+    for i = #positions, 2, -1 do
+        local j = math.random(1, i)
+        positions[i], positions[j] = positions[j], positions[i]
+    end
+
+    for i = 1, toDestroy do
+        local pos = positions[i]
+        local gem = self.board:getGem(pos.r, pos.c)
+        if gem then
+            gem.markedForRemoval = true
+            gem.clearMethod = GemTypes.CLEAR_INDIRECT
+        end
+    end
+
+    print(string.format("[BattleScene] Memento destroyed %d/%d gems (type=%s)",
+        toDestroy, count, tostring(gemType)))
+    return toDestroy
+end
+
+--- 在棋盘上随机生成特殊宝石
+---@param specialType string 特殊类型（"stripe"|"bomb"|"rainbow"|"random"）
+---@param count number 生成数量
+function BattleSceneManager:mementoSpawnSpecial_(specialType, count)
+    -- 收集所有普通宝石位置（无特殊属性、未标记消除）
+    local positions = {}
+    for r = 1, self.board.rows do
+        for c = 1, self.board.cols do
+            local gem = self.board:getGem(r, c)
+            if gem and not gem.markedForRemoval
+                and gem.special == GemTypes.SPECIAL_NONE then
+                positions[#positions + 1] = { r = r, c = c }
+            end
+        end
+    end
+
+    local toSpawn = math.min(count, #positions)
+    if toSpawn <= 0 then return end
+
+    -- 洗牌
+    for i = #positions, 2, -1 do
+        local j = math.random(1, i)
+        positions[i], positions[j] = positions[j], positions[i]
+    end
+
+    local SPECIAL_TYPES = {
+        GemTypes.SPECIAL_STRIPE,
+        GemTypes.SPECIAL_BOMB,
+    }
+
+    for i = 1, toSpawn do
+        local pos = positions[i]
+        local gem = self.board:getGem(pos.r, pos.c)
+        if gem then
+            local sType = specialType
+            if sType == "random" then
+                sType = SPECIAL_TYPES[math.random(1, #SPECIAL_TYPES)]
+            end
+            gem.special = sType
+            if sType == GemTypes.SPECIAL_STRIPE then
+                gem.stripeDirection = math.random() > 0.5 and "horizontal" or "vertical"
+            end
+            -- 通知 BoardView 添加覆盖层
+            EventBus.emit("specials_synthesized", { gems = { gem } })
+        end
+    end
+
+    print(string.format("[BattleScene] Memento spawned %d special gems (type=%s)",
+        toSpawn, specialType))
+end
+
+--- 检查是否有待执行的纪念品棋盘操作
+---@return boolean
+function BattleSceneManager.hasPendingMementoActions()
+    if not activeBattle_ then return false end
+    return #activeBattle_.mementoPendingActions_ > 0
+end
+
+--- 从外部触发纪念品级联（用于敌人回合结束后执行荆棘领域等效果）
+--- TurnManager 调用此方法启动额外级联
+function BattleSceneManager.startMementoCascadeExternal()
+    if not activeBattle_ then return end
+    if #activeBattle_.mementoPendingActions_ == 0 then return end
+
+    activeBattle_.isProcessing = true
+    activeBattle_.combo = 0
+    if activeBattle_.input then
+        activeBattle_.input:lock()
+    end
+
+    activeBattle_:startMementoCascade_()
 end
 
 return BattleSceneManager

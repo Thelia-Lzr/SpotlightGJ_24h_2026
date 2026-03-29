@@ -419,7 +419,7 @@ function ParticleSettlement:calculateGemValue_(gemType, clearMethod)
 
     elseif gemType == GemTypes.PLAYER_TOKEN then
         -- 己方 token：充能值
-        local baseVal = 5
+        local baseVal = 1
         if matchLen then
             return baseVal * (Config.MATCH_MULTIPLIER[matchLen] or 1.0)
         else

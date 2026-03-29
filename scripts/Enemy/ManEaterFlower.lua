@@ -1,9 +1,9 @@
 -- ============================================================================
 -- Enemy/ManEaterFlower.lua - 食人花敌机角色
 -- 第一章普通怪（中后段），持续毒伤 + 回复干扰型
--- 技能1「毒孢喷射」：3 回合充能，5 伤害 + 施加 2 层中毒
+-- 技能1「毒孢喷射」：3 回合充能，15 伤害 + 施加 5 层中毒
 -- 技能2「藤蔓缠绕」：5 回合充能，施加 2 层缠绕 debuff（降低玩家伤害，不自动消散）
--- 反制宝石效果：清除自身 1 层中毒 + 每累计 10 颗削减 1 层缠绕
+-- 反制宝石效果：清除自身 1 层中毒 + 每累计 4 颗削减 1 层缠绕
 -- ============================================================================
 
 local EnemyBase = require("Enemy.EnemyBase")
@@ -13,7 +13,7 @@ local ManEaterFlower = {}
 ManEaterFlower.__index = ManEaterFlower
 setmetatable(ManEaterFlower, { __index = EnemyBase })
 
--- 静态角色数据
+-- 静态角色数据（普通版本）
 local MANEATERFLOWER_DATA = {
     id     = "ManEaterFlower",
     name   = "食人花",
@@ -38,33 +38,79 @@ local MANEATERFLOWER_DATA = {
     skills = {
         {
             name       = "毒孢喷射",
-            desc       = "造成 15 点伤害，并施加 10 层中毒。中毒：每次移动宝石损失等同层数的血量，每回合衰减 1 层。",
+            desc       = "造成 15 点伤害，并施加 5 层中毒。中毒：每次移动宝石损失等同层数的血量，每回合衰减 1 层。",
             maxCharge  = 3,
             damage     = 15,
         },
         {
             name       = "藤蔓缠绕",
-            desc       = "施加 2 层缠绕，每层降低玩家 15% 伤害。缠绕不会自动消散，每消除 10 颗反制宝石削减 1 层。",
+            desc       = "施加 2 层缠绕，每层降低玩家 15% 伤害。缠绕不会自动消散，每消除 4 颗反制宝石削减 1 层。",
             maxCharge  = 5,
             damage     = 0,
         },
     },
 }
 
--- 毒孢喷射施加的中毒层数
-local POISON_STACKS    = 10
+-- 精英版本数值调整
+local ELITE_OVERRIDES = {
+    HP  = math.floor(MANEATERFLOWER_DATA.HP * 1.4),  -- 血量 +40%
+    ATK = 8,                                           -- 攻击力小幅提升
+    skills = {
+        {
+            name       = "毒孢喷射",
+            desc       = "造成 18 点伤害，并施加 12 层中毒。中毒：每次移动宝石损失等同层数的血量，每回合衰减 1 层。",
+            maxCharge  = 3,
+            damage     = 18,                           -- 伤害 +20%
+        },
+        {
+            name       = "藤蔓缠绕",
+            desc       = "施加 3 层缠绕，每层降低玩家 15% 伤害。缠绕不会自动消散，每消除 4 颗反制宝石削减 1 层。",
+            maxCharge  = 5,
+            damage     = 0,
+        },
+    },
+}
 
--- 藤蔓缠绕施加的缠绕层数
-local ENTANGLE_STACKS = 2
+-- 毒孢喷射施加的中毒层数（普通 / 精英）
+local POISON_STACKS       = 5
+local ELITE_POISON_STACKS = 12
 
--- 反制宝石消除：每累计消除 10 颗削减 1 层缠绕
-local COUNTER_PER_ENTANGLE = 10
+-- 藤蔓缠绕施加的缠绕层数（普通 / 精英）
+local ENTANGLE_STACKS       = 2
+local ELITE_ENTANGLE_STACKS = 3
+
+-- 反制宝石消除：每累计消除 4 颗削减 1 层缠绕
+local COUNTER_PER_ENTANGLE = 4
 
 --- 创建 ManEaterFlower 实例
+---@param isElite boolean|nil 是否为精英版本
 ---@return table
-function ManEaterFlower.new()
-    local self = EnemyBase.new(MANEATERFLOWER_DATA)
+function ManEaterFlower.new(isElite)
+    local data = MANEATERFLOWER_DATA
+    -- 精英版本：覆盖数值
+    if isElite then
+        data = {}
+        for k, v in pairs(MANEATERFLOWER_DATA) do
+            data[k] = v
+        end
+        data.id   = "Elite_ManEaterFlower"
+        data.name = "精英食人花"
+        data.HP   = ELITE_OVERRIDES.HP
+        data.ATK  = ELITE_OVERRIDES.ATK
+        data.skills = ELITE_OVERRIDES.skills
+        data.portraits = {
+            "image/Elite_ManEaterFlower/Elite_ManEaterFlower_1.png",
+            "image/Elite_ManEaterFlower/Elite_ManEaterFlower_2.png",
+            "image/Elite_ManEaterFlower/Elite_ManEaterFlower_3.png",
+        }
+        data.avatar = "image/Elite_ManEaterFlower/Elite_ManEaterFlower_Avatar.png"
+        data.counterToken = "image/Elite_ManEaterFlower/Elite_ManEaterFlower_token.png"
+    end
+
+    local self = EnemyBase.new(data)
     setmetatable(self, ManEaterFlower)
+
+    self.isElite_ = isElite or false
 
     -- 外部引用（由外部注入）
     self.buffSystem_ = nil
@@ -118,11 +164,12 @@ function ManEaterFlower:usePoison_(skill, combatState)
         combatState:applyDamage("player", damage, "enemy_skill_毒孢喷射")
     end
 
-    -- 2. 施加中毒
+    -- 2. 施加中毒（精英施加更多层）
+    local poisonCount = self.isElite_ and ELITE_POISON_STACKS or POISON_STACKS
     local poisonApplied = 0
     if self.buffSystem_ then
-        self.buffSystem_:addStacks("player", "poison", POISON_STACKS)
-        poisonApplied = POISON_STACKS
+        self.buffSystem_:addStacks("player", "poison", poisonCount)
+        poisonApplied = poisonCount
     else
         print("[ManEaterFlower] WARNING: No BuffSystem reference, cannot apply poison")
     end
@@ -148,10 +195,12 @@ end
 ---@param combatState table CombatState 实例
 ---@return table effectData
 function ManEaterFlower:useVine_(skill, combatState)
+    -- 精英施加更多层缠绕
+    local entangleCount = self.isElite_ and ELITE_ENTANGLE_STACKS or ENTANGLE_STACKS
     local entangleApplied = 0
     if self.buffSystem_ then
-        self.buffSystem_:addStacks("player", "entangle", ENTANGLE_STACKS)
-        entangleApplied = ENTANGLE_STACKS
+        self.buffSystem_:addStacks("player", "entangle", entangleCount)
+        entangleApplied = entangleCount
     else
         print("[ManEaterFlower] WARNING: No BuffSystem reference, cannot apply entangle")
     end

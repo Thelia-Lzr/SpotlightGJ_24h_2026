@@ -59,7 +59,10 @@ local skillUltArc_ = nil
 local playerConfig_ = nil
 local maxHp_ = 250
 local maxCharge_ = 7
+local baseMaxCharge_ = 7    -- 角色原始 maxCharge（不随会心变化）
+local currentCharge_ = 0    -- 缓存当前充能值（用于会心跨阈值时刷新）
 local maxUltCharge_ = 5
+local currentUltCharge_ = 0
 local currentPortraitStage_ = 1
 
 -- 技能点击回调
@@ -84,11 +87,29 @@ local entangleCounterBar_ = nil
 ---@type table|nil
 local entangleCounterLabel_ = nil
 ---@type number
-local entangleCounterThreshold_ = 10  -- 默认 10
+local entangleCounterThreshold_ = 4  -- 默认 4
+
+-- 禁魔反制进度 UI 引用
+---@type table|nil
+local silenceCounterSection_ = nil
+---@type table|nil
+local silenceCounterBar_ = nil
+---@type table|nil
+local silenceCounterLabel_ = nil
+---@type number
+local silenceCounterThreshold_ = 5  -- 默认 5
 
 -- 藤蔓缠绕立绘覆盖标记
 ---@type boolean
 local isVineOverride_ = false
+
+-- 禁魔状态立绘覆盖标记
+---@type boolean
+local isSilenceOverride_ = false
+
+-- 禁魔状态技能禁用标记
+---@type boolean
+local isSilenced_ = false
 
 -- ============================================================================
 -- 常量
@@ -135,6 +156,16 @@ local BUFF_DISPLAY = {
         color       = { 120, 255, 80, 255 },
         bgColor     = { 60, 100, 30, 60 },
         borderColor = { 100, 180, 50, 120 },
+        positive    = false,
+    },
+    silence = {
+        icon        = "🔮",
+        name        = "禁魔",
+        desc        = "无法使用战技和大绝，消除5颗反制宝石解除",
+        tipColor    = { 160, 120, 220, 230 },
+        color       = { 160, 120, 220, 255 },
+        bgColor     = { 50, 35, 70, 60 },
+        borderColor = { 120, 90, 180, 120 },
         positive    = false,
     },
 }
@@ -393,6 +424,9 @@ local function createSkillCircle(skillType, skillData, charge, maxCharge)
             { text = "消耗全部纳米机械层数",       color = { 0, 220, 220, 230 } },
             { text = "每层造成3点真实伤害(无视护盾)", color = { 255, 100, 100, 230 } },
             { text = "随机破坏MAG颗宝石(间接×0.6)", color = { 200, 140, 255, 230 } },
+            { text = "— 充能方式 —",             color = { 200, 180, 255, 200 } },
+            { text = "连击>2时获得1点充能",        color = { 255, 200, 80, 230 } },
+            { text = "会心≥100时战技额外+1充能",   color = CRIT_TIER_COLORS[100] },
         }
     end
 
@@ -467,13 +501,13 @@ local function createPassiveCircle(skillData)
         richDesc = {
             { text = "— 被动 · 自动触发 —",          color = { 0, 200, 180, 200 } },
             { text = "消除调整宝石时恢复等量HP",       color = { 100, 255, 180, 230 } },
-            { text = "每次回复≥3时获得(回复量-2)层纳米机械", color = { 0, 220, 220, 230 } },
+            { text = "每次回复≥2时获得(回复量-1)层纳米机械", color = { 0, 220, 220, 230 } },
             { text = "— 纳米机械 buff —",             color = { 0, 200, 180, 200 } },
             { text = "每颗消除的宝石额外+1伤害",       color = { 255, 160, 80, 230 } },
             { text = "大绝消耗全部层数,每层3点真实伤害",  color = { 255, 100, 100, 230 } },
             { text = "每回合自然衰减1层",              color = { 180, 180, 190, 200 } },
             { text = "— 会心值(FOCUS) —",             color = { 200, 180, 255, 200 } },
-            { text = "每颗调整宝石提供1.2点会心值",     color = { 200, 180, 255, 230 } },
+            { text = "每颗调整宝石提供2点会心值",       color = { 200, 180, 255, 230 } },
             { text = "≥25: 战技生成2颗特殊宝石",       color = CRIT_TIER_COLORS[25] },
             { text = "≥50: 战技倍率×1.0;充能需求降至5", color = CRIT_TIER_COLORS[50] },
             { text = "≥100: 战技额外+1大绝充能",       color = CRIT_TIER_COLORS[100] },
@@ -497,7 +531,9 @@ function CharacterPanel.create(playerData, combatState)
     playerConfig_ = playerData
     local stats = playerData.stats or {}
     maxHp_ = stats.maxHP or stats.HP or 250
-    maxCharge_ = stats.maxCharge or 7
+    baseMaxCharge_ = stats.maxCharge or 7
+    maxCharge_ = baseMaxCharge_
+    currentCharge_ = 0
     maxUltCharge_ = stats.maxUltCharge or 5
 
     local pValues = combatState:getPlayer()
@@ -652,62 +688,11 @@ function CharacterPanel.create(playerData, combatState)
                 },
             },
 
-            -- Buff 显示区（初始隐藏，动态添加 buff widget）
-            UI.Panel {
-                id = "buffSection",
-                width = "90%",
-                flexDirection = "row",
-                flexWrap = "wrap",
-                justifyContent = "center",
-                alignItems = "center",
-                gap = 4,
-                visible = false,
-            },
-
             -- 会心条
             critSection,
 
-            -- 缠绕反制进度条（仅缠绕 debuff 存在时显示，立绘上方）
-            UI.Panel {
-                id = "entangleCounterSection",
-                width = "90%",
-                flexDirection = "column",
-                gap = 2,
-                visible = false,
-                children = {
-                    UI.Label {
-                        text = "🌿 反制缠绕",
-                        fontSize = 9,
-                        color = { 100, 200, 80, 200 },
-                        textAlign = "center",
-                    },
-                    UI.Panel {
-                        width = "100%",
-                        height = 8,
-                        backgroundColor = { 30, 50, 25, 200 },
-                        borderRadius = 4,
-                        overflow = "hidden",
-                        children = {
-                            UI.Panel {
-                                id = "entangleCounterBar",
-                                width = "0%",
-                                height = "100%",
-                                backgroundColor = { 100, 200, 80, 220 },
-                                borderRadius = 4,
-                            },
-                        },
-                    },
-                    UI.Label {
-                        id = "entangleCounterLabel",
-                        text = "0/10",
-                        fontSize = 9,
-                        color = { 100, 200, 80, 180 },
-                        textAlign = "center",
-                    },
-                },
-            },
-
             -- 角色立绘（cover 模式填满容器，避免 contain 平铺伪影）
+            -- Buff、反制进度条以绝对定位叠加在立绘上方，避免出现时挤压 flex 布局导致立绘变矮
             UI.Panel {
                 id = "portraitContainer",
                 flex = 1,
@@ -722,6 +707,118 @@ function CharacterPanel.create(playerData, combatState)
                         height = "100%",
                         backgroundImage = playerData.portraits and playerData.portraits[currentPortraitStage_] or "",
                         backgroundFit = "cover",
+                    },
+
+                    -- Buff 显示区（绝对定位叠加在立绘顶部）
+                    UI.Panel {
+                        id = "buffSection",
+                        position = "absolute",
+                        top = 2,
+                        left = 0,
+                        right = 0,
+                        flexDirection = "row",
+                        flexWrap = "wrap",
+                        justifyContent = "center",
+                        alignItems = "center",
+                        gap = 4,
+                        paddingLeft = 4,
+                        paddingRight = 4,
+                        visible = false,
+                        pointerEvents = "box-none",
+                    },
+
+                    -- 缠绕反制进度条（绝对定位叠加在立绘底部）
+                    UI.Panel {
+                        id = "entangleCounterSection",
+                        position = "absolute",
+                        bottom = 22,
+                        left = 0,
+                        right = 0,
+                        flexDirection = "column",
+                        alignItems = "center",
+                        gap = 2,
+                        paddingLeft = 4,
+                        paddingRight = 4,
+                        visible = false,
+                        pointerEvents = "none",
+                        children = {
+                            UI.Label {
+                                text = "\u{1f33f} \u{53cd}\u{5236}\u{7f20}\u{7ed5}",
+                                fontSize = 9,
+                                color = { 100, 200, 80, 200 },
+                                textAlign = "center",
+                            },
+                            UI.Panel {
+                                width = "90%",
+                                height = 8,
+                                backgroundColor = { 30, 50, 25, 200 },
+                                borderRadius = 4,
+                                overflow = "hidden",
+                                children = {
+                                    UI.Panel {
+                                        id = "entangleCounterBar",
+                                        width = "0%",
+                                        height = "100%",
+                                        backgroundColor = { 100, 200, 80, 220 },
+                                        borderRadius = 4,
+                                    },
+                                },
+                            },
+                            UI.Label {
+                                id = "entangleCounterLabel",
+                                text = "0/4",
+                                fontSize = 9,
+                                color = { 100, 200, 80, 180 },
+                                textAlign = "center",
+                            },
+                        },
+                    },
+
+                    -- 禁魔反制进度条（绝对定位叠加在立绘底部，与缠绕错开）
+                    UI.Panel {
+                        id = "silenceCounterSection",
+                        position = "absolute",
+                        bottom = 2,
+                        left = 0,
+                        right = 0,
+                        flexDirection = "column",
+                        alignItems = "center",
+                        gap = 2,
+                        paddingLeft = 4,
+                        paddingRight = 4,
+                        visible = false,
+                        pointerEvents = "none",
+                        children = {
+                            UI.Label {
+                                text = "\u{1f52e} \u{53cd}\u{5236}\u{7981}\u{9b54}",
+                                fontSize = 9,
+                                color = { 160, 120, 220, 200 },
+                                textAlign = "center",
+                            },
+                            UI.Panel {
+                                width = "90%",
+                                height = 8,
+                                backgroundColor = { 35, 25, 55, 200 },
+                                borderRadius = 4,
+                                overflow = "hidden",
+                                children = {
+                                    UI.Panel {
+                                        id = "silenceCounterBar",
+                                        width = "0%",
+                                        height = "100%",
+                                        backgroundColor = { 160, 120, 220, 220 },
+                                        borderRadius = 4,
+                                    },
+                                },
+                            },
+                            UI.Label {
+                                id = "silenceCounterLabel",
+                                text = "0/5",
+                                fontSize = 9,
+                                color = { 160, 120, 220, 180 },
+                                textAlign = "center",
+                            },
+                        },
                     },
                 },
             },
@@ -763,6 +860,11 @@ function CharacterPanel.create(playerData, combatState)
     entangleCounterSection_ = root_:FindById("entangleCounterSection")
     entangleCounterBar_     = root_:FindById("entangleCounterBar")
     entangleCounterLabel_   = root_:FindById("entangleCounterLabel")
+
+    -- 禁魔反制进度 UI 引用
+    silenceCounterSection_ = root_:FindById("silenceCounterSection")
+    silenceCounterBar_     = root_:FindById("silenceCounterBar")
+    silenceCounterLabel_   = root_:FindById("silenceCounterLabel")
 
     -- 技能充能 UI 引用
     skillBattleCircle_ = root_:FindById("skillBattleCircle")
@@ -830,10 +932,16 @@ function CharacterPanel.destroy()
     buffWidgets_ = {}
     visibleBuffs_ = {}
     isVineOverride_ = false
+    isSilenceOverride_ = false
+    isSilenced_ = false
     entangleCounterSection_ = nil
     entangleCounterBar_ = nil
     entangleCounterLabel_ = nil
-    entangleCounterThreshold_ = 10
+    entangleCounterThreshold_ = 4
+    silenceCounterSection_ = nil
+    silenceCounterBar_ = nil
+    silenceCounterLabel_ = nil
+    silenceCounterThreshold_ = 5
 end
 
 --- 注册技能点击回调
@@ -890,11 +998,11 @@ function CharacterPanel.updateHp_(hp, oldHp)
         hpLabel_:SetStyle({ text = string.format("%d/%d", math.max(0, math.floor(hp)), math.floor(maxHp_)) })
     end
 
-    -- 检查立绘阶段切换（藤蔓缠绕状态下跳过，由 buff 系统控制立绘）
+    -- 检查立绘阶段切换（藤蔓缠绕/禁魔状态下跳过，由 buff 系统控制立绘）
     local newStage = getPortraitStage(hp, maxHp_)
     if newStage ~= currentPortraitStage_ then
         currentPortraitStage_ = newStage
-        if not isVineOverride_ and portrait_ and playerConfig_ and playerConfig_.portraits then
+        if not isVineOverride_ and not isSilenceOverride_ and portrait_ and playerConfig_ and playerConfig_.portraits then
             portrait_:SetStyle({ backgroundImage = playerConfig_.portraits[newStage] })
             portrait_:Animate({
                 keyframes = {
@@ -1002,6 +1110,13 @@ function CharacterPanel.updateCritical_(crit, oldCrit)
             end
         end
     end
+
+    -- 会心跨越 50 阈值时，动态调整战技充能需求并刷新显示
+    local newMaxCharge = (tier >= 50) and math.min(5, baseMaxCharge_) or baseMaxCharge_
+    if newMaxCharge ~= maxCharge_ then
+        maxCharge_ = newMaxCharge
+        CharacterPanel.updateCharge_(currentCharge_)
+    end
 end
 
 -- ============================================================================
@@ -1012,6 +1127,9 @@ end
 ---@param charge number
 ---@param oldCharge number|nil
 function CharacterPanel.updateCharge_(charge, oldCharge)
+    currentCharge_ = charge
+    -- 禁魔状态下仅缓存数值，不更新视觉（保持"禁魔"显示）
+    if isSilenced_ then return end
     local isFull = charge >= maxCharge_
     local arcPct = maxCharge_ > 0 and math.min(1, charge / maxCharge_) or 0
 
@@ -1060,6 +1178,9 @@ end
 ---@param ultCharge number
 ---@param oldCharge number|nil
 function CharacterPanel.updateUltCharge_(ultCharge, oldCharge)
+    currentUltCharge_ = ultCharge
+    -- 禁魔状态下仅缓存数值，不更新视觉（保持"禁魔"显示）
+    if isSilenced_ then return end
     local isFull = ultCharge >= maxUltCharge_
     local arcPct = maxUltCharge_ > 0 and math.min(1, ultCharge / maxUltCharge_) or 0
 
@@ -1108,9 +1229,62 @@ end
 -- 技能点击交互
 -- ============================================================================
 
+-- 禁魔禁用色
+local SKILL_COLOR_SILENCED    = { 100, 70, 140, 255 }    -- 暗紫色
+local SKILL_BORDER_SILENCED   = { 120, 80, 160, 200 }
+
+--- 更新技能按钮的禁魔视觉状态
+---@param silenced boolean
+function CharacterPanel.updateSilenceVisual_(silenced)
+    isSilenced_ = silenced
+
+    if silenced then
+        -- 战技圆圈禁用态
+        if skillBattleCircle_ then
+            skillBattleCircle_:SetStyle({
+                borderWidth = 2,
+                borderColor = SKILL_BORDER_SILENCED,
+                opacity = 0.5,
+            })
+        end
+        -- 大绝圆圈禁用态
+        if skillUltCircle_ then
+            skillUltCircle_:SetStyle({
+                borderWidth = 2,
+                borderColor = SKILL_BORDER_SILENCED,
+                opacity = 0.5,
+            })
+        end
+        -- 战技标签
+        if skillBattleLabel_ then
+            skillBattleLabel_:SetStyle({
+                text = "禁魔",
+                color = SKILL_COLOR_SILENCED,
+            })
+        end
+        -- 大绝标签
+        if skillUltLabel_ then
+            skillUltLabel_:SetStyle({
+                text = "禁魔",
+                color = SKILL_COLOR_SILENCED,
+            })
+        end
+    else
+        -- 恢复正常：刷新战技和大绝的当前状态
+        CharacterPanel.updateCharge_(currentCharge_)
+        CharacterPanel.updateUltCharge_(currentUltCharge_)
+    end
+end
+
 --- 技能按钮点击处理
 ---@param skillType string "battle"|"ultimate"
 function CharacterPanel.onSkillClick_(skillType)
+    -- 禁魔状态下阻止技能使用
+    if isSilenced_ then
+        CharacterPanel.shakeSkillCircle_(skillType)
+        return
+    end
+
     if skillType == "battle" then
         if onSkillBattleClick_ then
             onSkillBattleClick_()
@@ -1200,6 +1374,13 @@ local function createBuffWidget(buffId, stacks)
 
     -- 用 SkillTooltip 包裹以支持悬停详情
     local typeLabel = disp.positive and "增益" or "减益"
+    -- 根据 buff 类型设置不同的详情文本
+    local detailsText = "每回合衰减1层"
+    if buffId == "silence" then
+        detailsText = "消除反制宝石解除"
+    elseif buffId == "entangle" then
+        detailsText = "消除反制宝石削减层数"
+    end
     local wrapper = SkillTooltip {
         id = "buffTooltip_" .. buffId,
         title = disp.name,
@@ -1211,7 +1392,7 @@ local function createBuffWidget(buffId, stacks)
             { text = "当前层数: " .. tostring(math.floor(stacks)),
               color = disp.tipColor },
         },
-        details = "每回合衰减1层",
+        details = detailsText,
         delay = 0.15,
         maxWidth = 200,
         children = { badge },
@@ -1306,6 +1487,34 @@ function CharacterPanel.onBuffChanged_(data)
                 })
             end
         end
+
+        -- 禁魔技能禁用：silence buff 出现时禁用战技和大绝
+        if buffId == "silence" and not isSilenced_ then
+            CharacterPanel.updateSilenceVisual_(true)
+        end
+
+        -- 禁魔反制进度条显示
+        if buffId == "silence" and silenceCounterSection_ then
+            silenceCounterSection_:SetStyle({ visible = true })
+        end
+
+        -- 禁魔立绘覆盖：silence buff 存在时无视 HP 阶段，强制切换为 stone 立绘
+        -- 注意：藤蔓缠绕优先级更高，同时存在时不覆盖
+        if buffId == "silence" and not isSilenceOverride_ and not isVineOverride_ then
+            isSilenceOverride_ = true
+            if portrait_ and playerConfig_ and playerConfig_.portraitStone then
+                portrait_:SetStyle({ backgroundImage = playerConfig_.portraitStone })
+                portrait_:Animate({
+                    keyframes = {
+                        [0]   = { opacity = 0.3 },
+                        [0.5] = { opacity = 1 },
+                        [1]   = { opacity = 1 },
+                    },
+                    duration = 0.3,
+                    easing = "easeOut",
+                })
+            end
+        end
     else
         -- 层数归零，移除 widget
         CharacterPanel.removeBuff_(buffId)
@@ -1332,7 +1541,7 @@ function CharacterPanel.removeBuff_(buffId)
         buffWidgets_[buffId] = nil
     end
 
-    -- 缠绕移除时隐藏反制进度条并重置显示，恢复 HP 阶段立绘
+    -- 缠绕移除时隐藏反制进度条并重置显示，恢复立绘
     if buffId == "entangle" then
         if entangleCounterSection_ then
             entangleCounterSection_:SetStyle({ visible = false })
@@ -1346,10 +1555,49 @@ function CharacterPanel.removeBuff_(buffId)
             end
         end
 
-        -- 恢复 HP 阶段对应的立绘
+        -- 恢复立绘：如果禁魔仍在，切回禁魔立绘；否则恢复 HP 阶段立绘
         if isVineOverride_ then
             isVineOverride_ = false
-            if portrait_ and playerConfig_ and playerConfig_.portraits then
+            if portrait_ and playerConfig_ then
+                if isSilenceOverride_ and playerConfig_.portraitStone then
+                    portrait_:SetStyle({ backgroundImage = playerConfig_.portraitStone })
+                elseif playerConfig_.portraits then
+                    portrait_:SetStyle({ backgroundImage = playerConfig_.portraits[currentPortraitStage_] })
+                end
+                portrait_:Animate({
+                    keyframes = {
+                        [0]   = { opacity = 0.3 },
+                        [0.5] = { opacity = 1 },
+                        [1]   = { opacity = 1 },
+                    },
+                    duration = 0.3,
+                    easing = "easeOut",
+                })
+            end
+        end
+    end
+
+    -- 禁魔移除时恢复技能按钮、隐藏反制进度条、恢复立绘
+    if buffId == "silence" then
+        if isSilenced_ then
+            CharacterPanel.updateSilenceVisual_(false)
+        end
+        -- 隐藏并重置禁魔反制进度条
+        if silenceCounterSection_ then
+            silenceCounterSection_:SetStyle({ visible = false })
+            if silenceCounterBar_ then
+                silenceCounterBar_:SetStyle({ width = "0%" })
+            end
+            if silenceCounterLabel_ then
+                silenceCounterLabel_:SetStyle({
+                    text = string.format("0/%d", silenceCounterThreshold_),
+                })
+            end
+        end
+        if isSilenceOverride_ then
+            isSilenceOverride_ = false
+            -- 如果藤蔓缠绕仍在，不恢复（vine 优先级更高，立绘已是 vine）
+            if not isVineOverride_ and portrait_ and playerConfig_ and playerConfig_.portraits then
                 portrait_:SetStyle({ backgroundImage = playerConfig_.portraits[currentPortraitStage_] })
                 portrait_:Animate({
                     keyframes = {
@@ -1440,40 +1688,73 @@ end
 -- 缠绕反制进度更新
 -- ============================================================================
 
---- 响应 counter_progress_changed 事件（仅处理食人花的缠绕反制进度）
----@param data table { enemyId, progress, threshold }
+--- 响应 counter_progress_changed 事件（处理食人花缠绕反制 + 禁魔石像禁魔反制进度）
+---@param data table { enemyId, progress, threshold, silenceProgress?, silenceThreshold? }
 function CharacterPanel.onCounterProgressChanged_(data)
-    if data.enemyId ~= "ManEaterFlower" then return end
+    -- 缠绕反制（ManEaterFlower）
+    if data.enemyId == "ManEaterFlower" then
+        local progress  = data.progress  or 0
+        local threshold = data.threshold or entangleCounterThreshold_
+        entangleCounterThreshold_ = threshold
 
-    local progress  = data.progress  or 0
-    local threshold = data.threshold or entangleCounterThreshold_
-    entangleCounterThreshold_ = threshold
+        local pct = math.min(1, progress / threshold)
 
-    local pct = math.min(1, progress / threshold)
+        if entangleCounterBar_ then
+            entangleCounterBar_:SetStyle({
+                width = string.format("%.1f%%", pct * 100),
+            })
+        end
 
-    if entangleCounterBar_ then
-        entangleCounterBar_:SetStyle({
-            width = string.format("%.1f%%", pct * 100),
-        })
+        if entangleCounterLabel_ then
+            entangleCounterLabel_:SetStyle({
+                text = string.format("%d/%d", math.floor(progress), math.floor(threshold)),
+            })
+        end
+
+        if entangleCounterSection_ then
+            entangleCounterSection_:Animate({
+                keyframes = {
+                    [0]   = { scale = 1.05 },
+                    [0.5] = { scale = 1.0 },
+                    [1]   = { scale = 1.0 },
+                },
+                duration = 0.2,
+                easing = "easeOut",
+            })
+        end
     end
 
-    if entangleCounterLabel_ then
-        entangleCounterLabel_:SetStyle({
-            text = string.format("%d/%d", math.floor(progress), math.floor(threshold)),
-        })
-    end
+    -- 禁魔反制（SilenceStoneGolem）
+    if data.enemyId == "SilenceStoneGolem" and data.silenceProgress then
+        local progress  = data.silenceProgress  or 0
+        local threshold = data.silenceThreshold or silenceCounterThreshold_
+        silenceCounterThreshold_ = threshold
 
-    -- 进度变化时播放脉冲动画
-    if entangleCounterSection_ then
-        entangleCounterSection_:Animate({
-            keyframes = {
-                [0]   = { scale = 1.05 },
-                [0.5] = { scale = 1.0 },
-                [1]   = { scale = 1.0 },
-            },
-            duration = 0.2,
-            easing = "easeOut",
-        })
+        local pct = math.min(1, progress / threshold)
+
+        if silenceCounterBar_ then
+            silenceCounterBar_:SetStyle({
+                width = string.format("%.1f%%", pct * 100),
+            })
+        end
+
+        if silenceCounterLabel_ then
+            silenceCounterLabel_:SetStyle({
+                text = string.format("%d/%d", math.floor(progress), math.floor(threshold)),
+            })
+        end
+
+        if silenceCounterSection_ then
+            silenceCounterSection_:Animate({
+                keyframes = {
+                    [0]   = { scale = 1.05 },
+                    [0.5] = { scale = 1.0 },
+                    [1]   = { scale = 1.0 },
+                },
+                duration = 0.2,
+                easing = "easeOut",
+            })
+        end
     end
 end
 
