@@ -33,6 +33,10 @@ function Settlement.new(combatState, battleConfig)
     self.playerInstance_ = nil
     self.buffSystem_ = nil
 
+    -- P3: MementoManager 引用（由 main.lua / rogue_main.lua 注入）
+    ---@type table|nil
+    self.mementoManager_ = nil
+
     -- 缓存角色属性
     if battleConfig then
         local pStats = battleConfig.player and battleConfig.player.stats or {}
@@ -76,6 +80,13 @@ function Settlement:setEnemyInstance(enemyInstance)
     print("[Settlement] Enemy instance injected: " .. (enemyInstance.name or "?"))
 end
 
+--- 注入 MementoManager 引用
+---@param mementoManager table MementoManager 实例
+function Settlement:setMementoManager(mementoManager)
+    self.mementoManager_ = mementoManager
+    print("[Settlement] MementoManager injected")
+end
+
 -- ============================================================================
 -- 事件绑定
 -- ============================================================================
@@ -117,18 +128,109 @@ function Settlement:settle(matchedGems, combo)
     -- P2: 检查纳米机械 buff 是否激活
     local nanoActive = self.buffSystem_ and self.buffSystem_:hasBuff("player", "nanomachine")
     local gemCount = 0
+    local enemyTokenCount = 0
+
+    -- 按宝石类型汇总（用于 on_gems_settled Hook）
+    local gemGroups = {}  -- gemType → { count, clearMethod, totalValue }
 
     -- 逐颗宝石结算
     for _, info in pairs(matchedGems) do
         gemCount = gemCount + 1
+        if info.type == GemTypes.ENEMY_TOKEN then
+            enemyTokenCount = enemyTokenCount + 1
+        end
         local value = self:calculateGemValue_(info.type, info.clearMethod)
+
+        -- Hook: on_gem_multiplier_calc（数值修正类，在最终值计算后）
+        if self.mementoManager_ then
+            local matchLen = CLEAR_TO_LENGTH[info.clearMethod]
+            local baseMultiplier = matchLen and (Config.MATCH_MULTIPLIER[matchLen] or 1.0)
+                or Config.INDIRECT_MULTIPLIER
+            value = self.mementoManager_:fireModifierHook("on_gem_multiplier_calc", {
+                baseMultiplier = baseMultiplier,
+                gemType        = info.type,
+                clearMethod    = info.clearMethod,
+                combo          = combo,
+                rawValue       = value,
+            }, "rawValue")
+        end
+
+        -- Hook: on_gem_cleared（逐颗触发）
+        if self.mementoManager_ then
+            self.mementoManager_:fireHook("on_gem_cleared", {
+                gemType     = info.type,
+                clearMethod = info.clearMethod,
+                position    = { row = info.row, col = info.col },
+                isSpecial   = false,
+                combo       = combo,
+            })
+        end
+
         self:applyEffect_(info.type, value, info.clearMethod)
+
+        -- 汇总到组
+        local key = info.type .. "_" .. (info.clearMethod or "?")
+        if not gemGroups[key] then
+            gemGroups[key] = {
+                gemType    = info.type,
+                clearMethod = info.clearMethod,
+                count      = 0,
+                totalValue = 0,
+            }
+        end
+        gemGroups[key].count = gemGroups[key].count + 1
+        gemGroups[key].totalValue = gemGroups[key].totalValue + value
+    end
+
+    -- Hook: on_gems_settled（一组消除结算完毕）
+    if self.mementoManager_ then
+        for _, group in pairs(gemGroups) do
+            self.mementoManager_:fireHook("on_gems_settled", {
+                gemType     = group.gemType,
+                count       = group.count,
+                clearMethod = group.clearMethod,
+                totalDamage = (group.gemType == GemTypes.ATTACK) and group.totalValue or 0,
+                totalShield = (group.gemType == GemTypes.DEFENSE) and group.totalValue or 0,
+                combo       = combo,
+            })
+        end
+    end
+
+    -- Hook: on_gem_cleared_counter（全局计数器）
+    if self.mementoManager_ and gemCount > 0 then
+        local newTotal = self.mementoManager_:incrementCounter("totalCleared", gemCount)
+        -- 每 10 颗触发一次阈值通知
+        local prevTotal = newTotal - gemCount
+        local threshold = 10
+        local prevMark = math.floor(prevTotal / threshold)
+        local newMark = math.floor(newTotal / threshold)
+        if newMark > prevMark then
+            self.mementoManager_:fireHook("on_gem_cleared_counter", {
+                totalCleared = newTotal,
+                threshold    = newMark * threshold,
+            })
+        end
+    end
+
+    -- 反制宝石触发 onCounterMatched（累积进度，达标则削减 buff 层数）
+    if enemyTokenCount > 0 and self.enemyInstance_ and self.enemyInstance_.onCounterMatched then
+        self.enemyInstance_:onCounterMatched(enemyTokenCount, self.combatState_)
+        print(string.format("[Settlement] Counter matched: %d enemy tokens", enemyTokenCount))
     end
 
     -- P2: 纳米机械附加伤害（每颗宝石 +1，合计一次性 applyDamage）
     if nanoActive and gemCount > 0 then
-        self.combatState_:applyDamage("enemy", gemCount, "nanomachine")
-        print(string.format("[Settlement] Nanomachine bonus: %d damage", gemCount))
+        -- Hook: on_nano_damage_calc（修正纳米附加伤害）
+        local nanoDamage = gemCount
+        if self.mementoManager_ then
+            local nanoLayers = self.buffSystem_:getStacks("player", "nanomachine")
+            nanoDamage = self.mementoManager_:fireModifierHook("on_nano_damage_calc", {
+                baseDamage = nanoDamage,
+                layers     = nanoLayers,
+            }, "baseDamage")
+        end
+        self.combatState_:applyDamage("enemy", nanoDamage, "nanomachine")
+        print(string.format("[Settlement] Nanomachine bonus: %d damage", nanoDamage))
     end
 
     -- P2: 调整宝石回调（纳米修复）
@@ -141,6 +243,15 @@ function Settlement:settle(matchedGems, combo)
                 or Config.INDIRECT_MULTIPLIER
             critSum = critSum + math.floor(count * multiplier)
         end
+
+        -- Hook: on_adjust_skill_trigger（调整技能修正）
+        if self.mementoManager_ then
+            self.mementoManager_:fireHook("on_adjust_skill_trigger", {
+                sum         = critSum,
+                clearCount  = critTotalCount,
+            })
+        end
+
         self:fireAdjustCallback_(critSum, critTotalCount)
     end
 
@@ -188,6 +299,18 @@ function Settlement:damageEnemy_(damage, source)
     if reduction > 0 then
         print(string.format("[Settlement] Enemy passive reduction: -%g → %g",
             reduction, finalDamage))
+    end
+
+    -- Hook: on_damage_calc（最终伤害修正）
+    if self.mementoManager_ and finalDamage > 0 then
+        local pValues = self.combatState_:getPlayer()
+        finalDamage = self.mementoManager_:fireModifierHook("on_damage_calc", {
+            rawDamage    = finalDamage,
+            source       = source,
+            playerHP     = pValues.hp,
+            playerMaxHP  = pValues.maxHp,
+        }, "rawDamage")
+        finalDamage = math.max(0, math.floor(finalDamage))
     end
 
     if finalDamage > 0 then

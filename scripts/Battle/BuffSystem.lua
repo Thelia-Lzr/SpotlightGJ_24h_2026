@@ -28,22 +28,23 @@ BUFF_DEFS["nanomachine"] = {
     -- 由 ParticleSettlement 查询并生成额外纳米粒子
 }
 
--- 岩石护体 buff（石像被动：棋盘上每有 1 颗石块减伤 1，最多 3）
--- 层数由 StoneGolem 动态同步，不自然衰减
+-- 岩石护体 buff（石像被动：每层减伤 1，可无限叠加）
+-- 层数由 StoneGolem 技能叠加，反制宝石消除时移除；不自然衰减
 BUFF_DEFS["rock_body"] = {
     id           = "rock_body",
     name         = "岩石护体",
-    maxStacks    = 3,
-    decayPerTurn = 0,           -- 不自动衰减，由石块数驱动
+    maxStacks    = math.huge,   -- 可无限叠加
+    decayPerTurn = 0,           -- 不自动衰减
 }
 
 -- 缠绕 debuff（食人花「藤蔓缠绕」施加）
--- 每层使玩家造成的伤害 -15%（2 层 = -30%），每回合衰减 1 层
+-- 每层使玩家造成的伤害 -15%（2 层 = -30%），不自动衰减
+-- 己方每消除 10 颗反制宝石削减 1 层
 BUFF_DEFS["entangle"] = {
     id           = "entangle",
     name         = "缠绕",
     maxStacks    = 3,
-    decayPerTurn = 1,
+    decayPerTurn = 0,           -- 不自动衰减，需通过反制宝石削减
     damageReduce = 0.15,        -- 每层减伤 15%
 }
 
@@ -57,6 +58,15 @@ BUFF_DEFS["poison"] = {
     decayPerTurn = 1,           -- 每回合衰减 1 层
     onSwapDamage = true,        -- 移动宝石时触发伤害（伤害 = 当前层数）
     bypassShield = true,        -- 无视护盾，直接扣血
+}
+
+-- 禁魔 debuff（禁魔石像「禁魔封印」施加）
+-- 禁魔期间无法使用战技和大绝，每回合衰减 1 层
+BUFF_DEFS["silence"] = {
+    id           = "silence",
+    name         = "禁魔",
+    maxStacks    = 10,          -- 上限 10 层（每层 = 1 回合）
+    decayPerTurn = 1,           -- 每回合衰减 1 层
 }
 
 -- ============================================================================
@@ -76,8 +86,19 @@ function BuffSystem.new(combatState)
         enemy  = {},
     }
 
+    -- P3: MementoManager 引用（由 main.lua / rogue_main.lua 注入）
+    ---@type table|nil
+    self.mementoManager_ = nil
+
     print("[BuffSystem] Initialized")
     return self
+end
+
+--- 注入 MementoManager 引用
+---@param mementoManager table MementoManager 实例
+function BuffSystem:setMementoManager(mementoManager)
+    self.mementoManager_ = mementoManager
+    print("[BuffSystem] MementoManager injected")
 end
 
 --- 销毁
@@ -126,6 +147,15 @@ function BuffSystem:addStacks(target, buffId, stacks)
         newStacks = newStacks,
         delta    = newStacks - oldStacks,
     })
+
+    -- Hook: on_buff_applied（buff/debuff 施加时通知）
+    if self.mementoManager_ then
+        self.mementoManager_:fireHook("on_buff_applied", {
+            buffType = buffId,
+            stacks   = newStacks - oldStacks,
+            target   = target,
+        })
+    end
 
     return newStacks
 end
@@ -243,11 +273,24 @@ function BuffSystem:onSwap(target)
     for buffId, entry in pairs(targetBuffs) do
         if entry.def.onSwapDamage and entry.stacks > 0 then
             local damage = entry.stacks
-            if entry.def.bypassShield then
-                self.combatState_:apply(target, "hp", -damage,
-                    buffId .. "_swap/" .. entry.stacks .. "stacks")
-            else
-                self.combatState_:applyDamage(target, damage, buffId .. "_swap")
+
+            -- Hook: on_debuff_damage（debuff 伤害修正）
+            if self.mementoManager_ then
+                local modified = self.mementoManager_:fireModifierHook("on_debuff_damage", {
+                    debuffType = buffId,
+                    rawDamage  = damage,
+                    stacks     = entry.stacks,
+                }, "rawDamage")
+                damage = math.max(0, math.floor(modified))
+            end
+
+            if damage > 0 then
+                if entry.def.bypassShield then
+                    self.combatState_:apply(target, "hp", -damage,
+                        buffId .. "_swap/" .. entry.stacks .. "stacks")
+                else
+                    self.combatState_:applyDamage(target, damage, buffId .. "_swap")
+                end
             end
 
             print(string.format("[BuffSystem] %s.%s swap trigger: %g damage (%g stacks)",
@@ -327,12 +370,33 @@ function BuffSystem:onTurnEnd(target)
     for buffId, entry in pairs(targetBuffs) do
         if entry.def.decayPerTurn and entry.def.decayPerTurn > 0
             and not entry.def.damagePerTick then
-            toDecay[#toDecay + 1] = { id = buffId, decay = entry.def.decayPerTurn }
+            toDecay[#toDecay + 1] = { id = buffId, decay = entry.def.decayPerTurn, stacks = entry.stacks }
         end
     end
 
     for _, item in ipairs(toDecay) do
-        self:removeStacks(target, item.id, item.decay)
+        local actualDecay = item.decay
+
+        -- Hook: on_nano_decay（纳米机械衰减修正）
+        if self.mementoManager_ and item.id == "nanomachine" then
+            local result = self.mementoManager_:fireHook("on_nano_decay", {
+                currentLayers = item.stacks,
+                decayAmount   = actualDecay,
+            })
+            if result then
+                if result.skip then
+                    print(string.format("[BuffSystem] Nano decay SKIPPED by memento"))
+                    goto continue
+                end
+                if result.decayAmount then
+                    actualDecay = result.decayAmount
+                end
+            end
+        end
+
+        self:removeStacks(target, item.id, actualDecay)
+
+        ::continue::
     end
 end
 

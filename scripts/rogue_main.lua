@@ -18,6 +18,7 @@ local CombatState         = require("Battle.CombatState")
 local BuffSystem          = require("Battle.BuffSystem")
 local Settlement          = require("Battle.Settlement")
 local TurnManager         = require("Battle.TurnManager")
+local MementoManager      = require("Battle.MementoManager")
 local BattleScreen        = require("UI.BattleScreen")
 local BoardView           = require("UI.BoardView")
 local BoardAnimator       = require("Animation.BoardAnimator")
@@ -47,6 +48,8 @@ local settlement_ = nil
 local turnManager_ = nil
 ---@type table|nil
 local battleOverlay_ = nil
+---@type table|nil
+local mementoManager_ = nil
 
 -- 界面标识
 local SCREEN_ROGUE  = "rogue"
@@ -249,8 +252,9 @@ function StartBattle_(enemyId)
 
     -- 构建 BattleConfig
     local playerConfig = playerInstance:toBattleConfig()
-    -- 覆盖 HP 为当前 Run 的 HP
-    playerConfig.stats.HP = snap.playerHp
+    -- 保留角色原始 maxHP，覆盖当前 HP 为 Run 中的实际血量
+    playerConfig.stats.maxHP = playerConfig.stats.HP   -- 原始满血值作为上限
+    playerConfig.stats.HP = snap.playerHp              -- 当前血量
 
     local enemyConfig = enemyInstance:toBattleConfig()
 
@@ -338,16 +342,32 @@ function StartBattle_(enemyId)
     end
     settlement_:setEnemyInstance(enemyInstance)
 
+    -- P3: 初始化 MementoManager 并注入到各子系统
+    mementoManager_ = MementoManager.new()
+    settlement_:setMementoManager(mementoManager_)
+    combatState_:setMementoManager(mementoManager_)
+    buffSystem_:setMementoManager(mementoManager_)
+
+    -- 同步 RunManager 已装备的纪念品到 MementoManager
+    if snap.mementos then
+        for _, memento in ipairs(snap.mementos) do
+            mementoManager_:equip(memento)
+        end
+    end
+
     -- 11. TurnManager
     turnManager_ = TurnManager.new(combatState_, EnemyPanel, battleConfig, battle.input)
     turnManager_:setBoard(battle.board)
-
     turnManager_:setBuffSystem(buffSystem_)
+    turnManager_:setMementoManager(mementoManager_)
 
-    -- 11.5. 为敌怪实例注入外部依赖（board / buffSystem）
-    if enemyInstance.setBoard then
-        enemyInstance:setBoard(battle.board)
-    end
+    -- 通知战斗开始（重置计数器 + 触发 on_battle_start Hook）
+    turnManager_:notifyBattleStart({
+        enemyType = currentBattleIsElite_ and "elite" or "normal",
+        chapter   = snap.chapter,
+    })
+
+    -- 11.5. 为敌怪实例注入外部依赖（buffSystem）
     if enemyInstance.setBuffSystem then
         enemyInstance:setBuffSystem(buffSystem_)
     end
@@ -410,6 +430,10 @@ function TeardownBattle_()
     -- 解绑战斗结束事件
     EventBus.off("battle_end", OnBattleEnd_)
 
+    if mementoManager_ then
+        mementoManager_:destroy()
+        mementoManager_ = nil
+    end
     if turnManager_ then
         turnManager_:destroy()
         turnManager_ = nil

@@ -36,6 +36,7 @@ local THELIA_DATA = {
         "image/Thelia/Thelia_2.png",   -- 阶段2: HP 60%~31%
         "image/Thelia/Thelia_3.png",   -- 阶段3: HP 30%~0%
     },
+    portraitVine = "image/Thelia/Thelia_vine.png",  -- 藤蔓缠绕状态立绘
     avatar = "image/Thelia/Thelia_Avatar.png",
 
     -- 技能定义（描述性数据，逻辑在方法中实现）

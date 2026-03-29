@@ -28,8 +28,9 @@ function CharacterBase.new(data)
     }
 
     -- 立绘资源
-    self.portraits = data.portraits or {}
-    self.avatar    = data.avatar or ""
+    self.portraits    = data.portraits or {}
+    self.portraitVine  = data.portraitVine or nil
+    self.avatar        = data.avatar or ""
 
     -- 技能充能上限
     self.maxCharge    = data.maxCharge or 7
@@ -59,8 +60,9 @@ function CharacterBase:toBattleConfig()
             maxCharge    = self.maxCharge,
             maxUltCharge = self.maxUltCharge,
         },
-        portraits = self.portraits,
-        avatar    = self.avatar,
+        portraits    = self.portraits,
+        portraitVine  = self.portraitVine,
+        avatar        = self.avatar,
         -- 技能定义（供 UI 显示名称/描述）
         skillBattle   = self.skillBattle,
         skillUltimate = self.skillUltimate,

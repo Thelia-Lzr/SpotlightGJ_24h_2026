@@ -76,6 +76,20 @@ local buffWidgets_ = {}
 ---@type table<string, boolean> 当前可见的 buff
 local visibleBuffs_ = {}
 
+-- 缠绕反制进度 UI 引用
+---@type table|nil
+local entangleCounterSection_ = nil
+---@type table|nil
+local entangleCounterBar_ = nil
+---@type table|nil
+local entangleCounterLabel_ = nil
+---@type number
+local entangleCounterThreshold_ = 10  -- 默认 10
+
+-- 藤蔓缠绕立绘覆盖标记
+---@type boolean
+local isVineOverride_ = false
+
 -- ============================================================================
 -- 常量
 -- ============================================================================
@@ -106,7 +120,7 @@ local BUFF_DISPLAY = {
     entangle = {
         icon        = "🌿",
         name        = "缠绕",
-        desc        = "每层降低玩家15%伤害",
+        desc        = "每层降低玩家15%伤害，不自动消散，每消除10颗反制宝石削减1层",
         tipColor    = { 100, 200, 80, 230 },
         color       = { 100, 200, 80, 255 },
         bgColor     = { 40, 80, 30, 60 },
@@ -395,6 +409,83 @@ local function createSkillCircle(skillType, skillData, charge, maxCharge)
 end
 
 -- ============================================================================
+-- 被动/调整技能小圆圈（不可点击，仅展示 + tooltip）
+-- ============================================================================
+
+local PASSIVE_COLOR = { 0, 200, 180, 255 }   -- 青绿色
+local PASSIVE_BG    = { 30, 60, 55, 200 }
+local PASSIVE_BORDER = { 0, 160, 140, 150 }
+
+--- 创建被动技能圆圈（与主动技能同尺寸，不可点击）
+---@param skillData table|nil { name, desc }
+---@return table widget (SkillTooltip 包裹)
+local function createPassiveCircle(skillData)
+    local skillName = (skillData and skillData.name) or "被动"
+    local skillDesc = (skillData and skillData.desc) or ""
+
+    local circleWidget = UI.Panel {
+        id = "skillPassiveWrap",
+        alignItems = "center",
+        gap = 2,
+        children = {
+            -- 圆圈（与战技/大绝同 40px）
+            UI.Panel {
+                id = "skillPassiveCircle",
+                width = 40,
+                height = 40,
+                borderRadius = 20,
+                backgroundColor = PASSIVE_BG,
+                borderWidth = 2,
+                borderColor = PASSIVE_BORDER,
+                justifyContent = "center",
+                alignItems = "center",
+                opacity = 0.85,
+                children = {
+                    UI.Label {
+                        text = "调",
+                        fontSize = 14,
+                        color = PASSIVE_COLOR,
+                        textAlign = "center",
+                        fontWeight = "bold",
+                    },
+                },
+            },
+            -- 技能名
+            UI.Label {
+                text = skillName,
+                fontSize = 8,
+                color = { 140, 180, 170, 180 },
+                textAlign = "center",
+            },
+        },
+    }
+
+    return SkillTooltip {
+        id = "skillPassiveTooltip",
+        title = skillName,
+        desc = skillDesc,
+        richDesc = {
+            { text = "— 被动 · 自动触发 —",          color = { 0, 200, 180, 200 } },
+            { text = "消除调整宝石时恢复等量HP",       color = { 100, 255, 180, 230 } },
+            { text = "每次回复≥3时获得(回复量-2)层纳米机械", color = { 0, 220, 220, 230 } },
+            { text = "— 纳米机械 buff —",             color = { 0, 200, 180, 200 } },
+            { text = "每颗消除的宝石额外+1伤害",       color = { 255, 160, 80, 230 } },
+            { text = "大绝消耗全部层数,每层3点真实伤害",  color = { 255, 100, 100, 230 } },
+            { text = "每回合自然衰减1层",              color = { 180, 180, 190, 200 } },
+            { text = "— 会心值(FOCUS) —",             color = { 200, 180, 255, 200 } },
+            { text = "每颗调整宝石提供1.2点会心值",     color = { 200, 180, 255, 230 } },
+            { text = "≥25: 战技生成2颗特殊宝石",       color = CRIT_TIER_COLORS[25] },
+            { text = "≥50: 战技倍率×1.0;充能需求降至5", color = CRIT_TIER_COLORS[50] },
+            { text = "≥100: 战技额外+1大绝充能",       color = CRIT_TIER_COLORS[100] },
+        },
+        details = "不消耗回合 | 不可手动释放",
+        delay = 0.15,
+        maxWidth = 230,
+        children = { circleWidget },
+    }
+end
+
+-- ============================================================================
 -- 公开 API
 -- ============================================================================
 
@@ -405,7 +496,7 @@ end
 function CharacterPanel.create(playerData, combatState)
     playerConfig_ = playerData
     local stats = playerData.stats or {}
-    maxHp_ = stats.HP or 250
+    maxHp_ = stats.maxHP or stats.HP or 250
     maxCharge_ = stats.maxCharge or 7
     maxUltCharge_ = stats.maxUltCharge or 5
 
@@ -417,6 +508,9 @@ function CharacterPanel.create(playerData, combatState)
 
     -- 会心条 widget
     local critSection = createCriticalSection(pValues.critical or 0)
+
+    -- 被动技能小圈 widget
+    local passiveCircle = createPassiveCircle(playerData.skillAdjust)
 
     -- 技能充能区 widget
     local battleSkillCircle = createSkillCircle(
@@ -573,6 +667,46 @@ function CharacterPanel.create(playerData, combatState)
             -- 会心条
             critSection,
 
+            -- 缠绕反制进度条（仅缠绕 debuff 存在时显示，立绘上方）
+            UI.Panel {
+                id = "entangleCounterSection",
+                width = "90%",
+                flexDirection = "column",
+                gap = 2,
+                visible = false,
+                children = {
+                    UI.Label {
+                        text = "🌿 反制缠绕",
+                        fontSize = 9,
+                        color = { 100, 200, 80, 200 },
+                        textAlign = "center",
+                    },
+                    UI.Panel {
+                        width = "100%",
+                        height = 8,
+                        backgroundColor = { 30, 50, 25, 200 },
+                        borderRadius = 4,
+                        overflow = "hidden",
+                        children = {
+                            UI.Panel {
+                                id = "entangleCounterBar",
+                                width = "0%",
+                                height = "100%",
+                                backgroundColor = { 100, 200, 80, 220 },
+                                borderRadius = 4,
+                            },
+                        },
+                    },
+                    UI.Label {
+                        id = "entangleCounterLabel",
+                        text = "0/10",
+                        fontSize = 9,
+                        color = { 100, 200, 80, 180 },
+                        textAlign = "center",
+                    },
+                },
+            },
+
             -- 角色立绘（cover 模式填满容器，避免 contain 平铺伪影）
             UI.Panel {
                 id = "portraitContainer",
@@ -592,16 +726,17 @@ function CharacterPanel.create(playerData, combatState)
                 },
             },
 
-            -- 技能充能区
+            -- 技能区（被动 + 战技 + 大绝）
             UI.Panel {
                 id = "skillArea",
                 flexDirection = "row",
                 justifyContent = "center",
-                alignItems = "flex-start",
-                gap = 8,
+                alignItems = "flex-end",
+                gap = 6,
                 paddingTop = 4,
                 paddingBottom = 4,
                 children = {
+                    passiveCircle,
                     battleSkillCircle,
                     ultSkillCircle,
                 },
@@ -623,6 +758,11 @@ function CharacterPanel.create(playerData, combatState)
 
     -- Buff 显示 UI 引用
     buffSection_ = root_:FindById("buffSection")
+
+    -- 缠绕反制进度 UI 引用
+    entangleCounterSection_ = root_:FindById("entangleCounterSection")
+    entangleCounterBar_     = root_:FindById("entangleCounterBar")
+    entangleCounterLabel_   = root_:FindById("entangleCounterLabel")
 
     -- 技能充能 UI 引用
     skillBattleCircle_ = root_:FindById("skillBattleCircle")
@@ -655,6 +795,7 @@ function CharacterPanel.create(playerData, combatState)
     EventBus.on("combat_value_changed", CharacterPanel.onValueChanged_)
     EventBus.on("buff_changed", CharacterPanel.onBuffChanged_)
     EventBus.on("buff_expired", CharacterPanel.onBuffExpired_)
+    EventBus.on("counter_progress_changed", CharacterPanel.onCounterProgressChanged_)
 
     return root_
 end
@@ -664,6 +805,7 @@ function CharacterPanel.destroy()
     EventBus.off("combat_value_changed", CharacterPanel.onValueChanged_)
     EventBus.off("buff_changed", CharacterPanel.onBuffChanged_)
     EventBus.off("buff_expired", CharacterPanel.onBuffExpired_)
+    EventBus.off("counter_progress_changed", CharacterPanel.onCounterProgressChanged_)
     root_ = nil
     hpBar_ = nil
     hpLabel_ = nil
@@ -687,6 +829,11 @@ function CharacterPanel.destroy()
     buffSection_ = nil
     buffWidgets_ = {}
     visibleBuffs_ = {}
+    isVineOverride_ = false
+    entangleCounterSection_ = nil
+    entangleCounterBar_ = nil
+    entangleCounterLabel_ = nil
+    entangleCounterThreshold_ = 10
 end
 
 --- 注册技能点击回调
@@ -743,12 +890,12 @@ function CharacterPanel.updateHp_(hp, oldHp)
         hpLabel_:SetStyle({ text = string.format("%d/%d", math.max(0, math.floor(hp)), math.floor(maxHp_)) })
     end
 
-    -- 检查立绘阶段切换
+    -- 检查立绘阶段切换（藤蔓缠绕状态下跳过，由 buff 系统控制立绘）
     local newStage = getPortraitStage(hp, maxHp_)
-    if newStage ~= currentPortraitStage_ and portrait_ and playerConfig_ and playerConfig_.portraits then
+    if newStage ~= currentPortraitStage_ then
         currentPortraitStage_ = newStage
-        portrait_:SetStyle({ backgroundImage = playerConfig_.portraits[newStage] })
-        if portrait_ then
+        if not isVineOverride_ and portrait_ and playerConfig_ and playerConfig_.portraits then
+            portrait_:SetStyle({ backgroundImage = playerConfig_.portraits[newStage] })
             portrait_:Animate({
                 keyframes = {
                     [0]   = { opacity = 0.3 },
@@ -1137,6 +1284,28 @@ function CharacterPanel.onBuffChanged_(data)
         if buffSection_ then
             buffSection_:SetStyle({ visible = true })
         end
+
+        -- 缠绕 debuff 出现时显示反制进度条
+        if buffId == "entangle" and entangleCounterSection_ then
+            entangleCounterSection_:SetStyle({ visible = true })
+        end
+
+        -- 藤蔓缠绕立绘覆盖：entangle buff 存在时无视 HP 阶段，强制切换为 vine 立绘
+        if buffId == "entangle" and not isVineOverride_ then
+            isVineOverride_ = true
+            if portrait_ and playerConfig_ and playerConfig_.portraitVine then
+                portrait_:SetStyle({ backgroundImage = playerConfig_.portraitVine })
+                portrait_:Animate({
+                    keyframes = {
+                        [0]   = { opacity = 0.3 },
+                        [0.5] = { opacity = 1 },
+                        [1]   = { opacity = 1 },
+                    },
+                    duration = 0.3,
+                    easing = "easeOut",
+                })
+            end
+        end
     else
         -- 层数归零，移除 widget
         CharacterPanel.removeBuff_(buffId)
@@ -1161,6 +1330,38 @@ function CharacterPanel.removeBuff_(buffId)
             buffSection_:RemoveChild(widget.wrapper)
         end
         buffWidgets_[buffId] = nil
+    end
+
+    -- 缠绕移除时隐藏反制进度条并重置显示，恢复 HP 阶段立绘
+    if buffId == "entangle" then
+        if entangleCounterSection_ then
+            entangleCounterSection_:SetStyle({ visible = false })
+            if entangleCounterBar_ then
+                entangleCounterBar_:SetStyle({ width = "0%" })
+            end
+            if entangleCounterLabel_ then
+                entangleCounterLabel_:SetStyle({
+                    text = string.format("0/%d", entangleCounterThreshold_),
+                })
+            end
+        end
+
+        -- 恢复 HP 阶段对应的立绘
+        if isVineOverride_ then
+            isVineOverride_ = false
+            if portrait_ and playerConfig_ and playerConfig_.portraits then
+                portrait_:SetStyle({ backgroundImage = playerConfig_.portraits[currentPortraitStage_] })
+                portrait_:Animate({
+                    keyframes = {
+                        [0]   = { opacity = 0.3 },
+                        [0.5] = { opacity = 1 },
+                        [1]   = { opacity = 1 },
+                    },
+                    duration = 0.3,
+                    easing = "easeOut",
+                })
+            end
+        end
     end
 
     -- 检查是否还有其他活跃 buff
@@ -1233,6 +1434,47 @@ function CharacterPanel.getTargetPositions()
     end
 
     return positions
+end
+
+-- ============================================================================
+-- 缠绕反制进度更新
+-- ============================================================================
+
+--- 响应 counter_progress_changed 事件（仅处理食人花的缠绕反制进度）
+---@param data table { enemyId, progress, threshold }
+function CharacterPanel.onCounterProgressChanged_(data)
+    if data.enemyId ~= "ManEaterFlower" then return end
+
+    local progress  = data.progress  or 0
+    local threshold = data.threshold or entangleCounterThreshold_
+    entangleCounterThreshold_ = threshold
+
+    local pct = math.min(1, progress / threshold)
+
+    if entangleCounterBar_ then
+        entangleCounterBar_:SetStyle({
+            width = string.format("%.1f%%", pct * 100),
+        })
+    end
+
+    if entangleCounterLabel_ then
+        entangleCounterLabel_:SetStyle({
+            text = string.format("%d/%d", math.floor(progress), math.floor(threshold)),
+        })
+    end
+
+    -- 进度变化时播放脉冲动画
+    if entangleCounterSection_ then
+        entangleCounterSection_:Animate({
+            keyframes = {
+                [0]   = { scale = 1.05 },
+                [0.5] = { scale = 1.0 },
+                [1]   = { scale = 1.0 },
+            },
+            duration = 0.2,
+            easing = "easeOut",
+        })
+    end
 end
 
 return CharacterPanel

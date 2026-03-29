@@ -48,6 +48,10 @@ function TurnManager.new(combatState, enemyPanel, battleConfig, boardInput)
     -- 大绝级联标志：cascade 结束后返回 PLAYER_INPUT 而非敌方回合
     self.returnToPlayerAfterCascade_ = false
 
+    -- P3: MementoManager 引用（由 main.lua / rogue_main.lua 注入）
+    ---@type table|nil
+    self.mementoManager_ = nil
+
     self:bindEvents_()
 
     print("[TurnManager] Initialized, state: " .. self.state_)
@@ -183,6 +187,18 @@ function TurnManager:checkBattleEnd_(checkTarget)
     if checkTarget == "enemy" and eValues.hp <= 0 then
         self:setState_(TurnManager.STATE_BATTLE_END)
         print("[TurnManager] VICTORY! Enemy defeated!")
+
+        -- Hook: on_battle_victory（战斗胜利时）
+        if self.mementoManager_ then
+            self.mementoManager_:fireHook("on_battle_victory", {
+                enemyName   = self.enemyInstance_ and self.enemyInstance_.name or "enemy",
+                enemyType   = "normal",
+                turnsUsed   = self.turnCount_,
+                remainingHP = pValues.hp,
+                maxCombo    = 0,  -- TODO: 从 BattleSceneManager 获取
+            })
+        end
+
         EventBus.emit("battle_end", { won = true, turns = self.turnCount_ })
         return
     end
@@ -205,6 +221,16 @@ end
 -- ============================================================================
 
 function TurnManager:startEnemyTurn_()
+    -- Hook: on_turn_end（玩家回合结束，即将进入敌人回合前）
+    if self.mementoManager_ then
+        local pValues = self.combatState_:getPlayer()
+        self.mementoManager_:fireHook("on_turn_end", {
+            turnNumber = self.turnCount_,
+            playerHP   = pValues.hp,
+            shield     = pValues.shield,
+        })
+    end
+
     self:setState_(TurnManager.STATE_ENEMY_TURN)
     self.enemyTurnTimer_ = 0
     self.enemyTurnPhase_ = 0
@@ -213,6 +239,16 @@ function TurnManager:startEnemyTurn_()
         self.boardInput_:lock()
     end
     EventBus.emit("enemy_turn_start", { turn = self.turnCount_ })
+
+    -- Hook: on_enemy_turn_start（敌人回合开始时）
+    if self.mementoManager_ then
+        local eValues = self.combatState_:getEnemy()
+        self.mementoManager_:fireHook("on_enemy_turn_start", {
+            enemyName    = self.enemyInstance_ and self.enemyInstance_.name or "enemy",
+            enemyHP      = eValues.hp,
+            skillCharges = self.enemyInstance_ and self.enemyInstance_.skillCharges or {},
+        })
+    end
 end
 
 --- 敌人回合按时间推进各阶段
@@ -394,12 +430,34 @@ function TurnManager:endEnemyTurn_()
         self.playerInstance_:onTurnEnd(self.combatState_)
     end
 
+    -- Hook: on_enemy_turn_end（敌人回合结束后）
+    if self.mementoManager_ then
+        local eValues = self.combatState_:getEnemy()
+        self.mementoManager_:fireHook("on_enemy_turn_end", {
+            enemyName    = self.enemyInstance_ and self.enemyInstance_.name or "enemy",
+            enemyHP      = eValues.hp,
+            skillCharges = self.enemyInstance_ and self.enemyInstance_.skillCharges or {},
+        })
+    end
+
     -- 回到玩家输入，解锁操作
     self:setState_(TurnManager.STATE_PLAYER_INPUT)
     if self.boardInput_ then
         self.boardInput_:unlock()
     end
     EventBus.emit("enemy_turn_end", { turn = self.turnCount_ })
+
+    -- Hook: on_turn_start（玩家回合开始时）
+    if self.mementoManager_ then
+        local pv = self.combatState_:getPlayer()
+        local ev = self.combatState_:getEnemy()
+        self.mementoManager_:fireHook("on_turn_start", {
+            turnNumber  = self.turnCount_ + 1,
+            playerHP    = pv.hp,
+            playerMaxHP = pv.maxHp,
+            enemyHP     = ev.hp,
+        })
+    end
 end
 
 -- ============================================================================
@@ -418,6 +476,37 @@ function TurnManager:setBuffSystem(buffSystem)
     self.buffSystem_ = buffSystem
 end
 
+--- 注入 MementoManager 引用
+---@param mementoManager table MementoManager 实例
+function TurnManager:setMementoManager(mementoManager)
+    self.mementoManager_ = mementoManager
+    print("[TurnManager] MementoManager injected")
+end
+
+--- 通知战斗开始（棋盘初始化完成、第一回合前调用）
+--- Hook: on_battle_start
+---@param battleInfo table|nil 额外战斗信息 { enemyType, chapter }
+function TurnManager:notifyBattleStart(battleInfo)
+    if not self.mementoManager_ then return end
+
+    local pValues = self.combatState_:getPlayer()
+    self.mementoManager_:resetBattleCounters()
+    self.mementoManager_:fireHook("on_battle_start", {
+        enemyName   = self.enemyInstance_ and self.enemyInstance_.name or "enemy",
+        enemyType   = (battleInfo and battleInfo.enemyType) or "normal",
+        chapter     = (battleInfo and battleInfo.chapter) or 1,
+        playerStats = {
+            HP       = pValues.hp,
+            maxHP    = pValues.maxHp,
+            ATK      = 0,  -- 由 Settlement 管理
+            MAG      = 0,
+            DEF      = 0,
+            FOCUS    = 0,
+        },
+    })
+    print("[TurnManager] on_battle_start fired")
+end
+
 --- 玩家释放战技
 --- 仅在 PLAYER_INPUT 状态下可调用
 --- 技能执行后进入 ANIMATING 状态，等待 cascade 完成再切换到敌方回合
@@ -428,9 +517,26 @@ function TurnManager:usePlayerBattleSkill()
         return false
     end
 
+    -- 禁魔检查：silence debuff 生效期间无法使用战技
+    if self.buffSystem_ and self.buffSystem_:hasBuff("player", "silence") then
+        local stacks = self.buffSystem_:getStacks("player", "silence")
+        print(string.format("[TurnManager] Cannot use battle skill: SILENCED (%g turns remaining)", stacks))
+        EventBus.emit("player_skill_blocked", { skillType = "battle", reason = "silence", remaining = stacks })
+        return false
+    end
+
     if not self.playerInstance_ or not self.playerInstance_.useBattleSkill then
         print("[TurnManager] No playerInstance or no useBattleSkill method")
         return false
+    end
+
+    -- Hook: on_battle_skill_activate（战技释放前）
+    if self.mementoManager_ then
+        local pValues = self.combatState_:getPlayer()
+        self.mementoManager_:fireHook("on_battle_skill_activate", {
+            skillName     = self.playerInstance_.name and (self.playerInstance_.name .. "_battle_skill") or "battle_skill",
+            criticalValue = pValues.critical,
+        })
     end
 
     -- 技能内部会根据会心等级判断实际充能需求，此处不再预检查
@@ -441,6 +547,15 @@ function TurnManager:usePlayerBattleSkill()
 
     self:playSFX_(Config.SFX.SKILL_RELEASE)
     EventBus.emit("player_skill_used", { skillType = "battle" })
+
+    -- Hook: on_battle_skill_settle（战技效果结算完毕后）
+    if self.mementoManager_ then
+        self.mementoManager_:fireHook("on_battle_skill_settle", {
+            gemsAffected          = 0,  -- TODO: 从技能返回值获取
+            specialGemsTriggered  = 0,
+            totalDamage           = 0,
+        })
+    end
 
     -- 战技消耗回合：进入 ANIMATING 状态，等待级联流程
     self.turnCount_ = self.turnCount_ + 1
@@ -466,6 +581,14 @@ function TurnManager:usePlayerUltimate()
         return false
     end
 
+    -- 禁魔检查：silence debuff 生效期间无法使用大绝
+    if self.buffSystem_ and self.buffSystem_:hasBuff("player", "silence") then
+        local stacks = self.buffSystem_:getStacks("player", "silence")
+        print(string.format("[TurnManager] Cannot use ultimate: SILENCED (%g turns remaining)", stacks))
+        EventBus.emit("player_skill_blocked", { skillType = "ultimate", reason = "silence", remaining = stacks })
+        return false
+    end
+
     if not self.playerInstance_ or not self.playerInstance_.useUltimate then
         print("[TurnManager] No playerInstance or no useUltimate method")
         return false
@@ -475,6 +598,24 @@ function TurnManager:usePlayerUltimate()
     if pValues.ultCharge < pValues.maxUltCharge then
         print("[TurnManager] Ultimate: charge not full")
         return false
+    end
+
+    -- Hook: on_ultimate_activate（大绝释放前）
+    local ultContext = nil
+    if self.mementoManager_ then
+        local nanoLayers = 0
+        if self.buffSystem_ then
+            nanoLayers = self.buffSystem_:getStacks("player", "nanomachine")
+        end
+        ultContext = {
+            nanoLayers   = nanoLayers,
+            trueDamage   = 0,  -- 由角色技能内部计算
+            destroyCount = 0,
+        }
+        local result = self.mementoManager_:fireHook("on_ultimate_activate", ultContext)
+        if result and result.destroyCount then
+            ultContext.destroyCount = result.destroyCount
+        end
     end
 
     local used, result = self.playerInstance_:useUltimate(self.combatState_, self.board_)

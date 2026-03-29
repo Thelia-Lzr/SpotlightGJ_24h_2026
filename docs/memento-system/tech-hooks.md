@@ -57,7 +57,7 @@ end
 | 伤害与防御类 | 5 | CombatState, Settlement |
 | 技能类 | 5 | TurnManager, Character |
 | Buff 类 | 3 | BuffSystem |
-| 棋盘状态类 | 4 | BoardManager, BattleSceneManager |
+| 棋盘状态类 | 6 | BoardManager, BattleSceneManager, SpecialGem |
 | 肉鸽进程类 | 6 | RunManager |
 | 数值修正类 | 3 | Settlement, CombatState |
 
@@ -536,7 +536,69 @@ fireHook("on_special_gem_create", context)
 fireHook("on_special_gem_triggered", context)
 ```
 
-**使用此 Hook 的纪念品**: 宝石之眼、棱镜核心
+**使用此 Hook 的纪念品**: 宝石之眼、棱镜核心、硝化甘油、最终棱镜
+
+---
+
+#### `on_bomb_range_calc` 🌈 传说级
+
+**触发时机**: 炸弹宝石计算爆炸范围时（效果执行前）
+
+**调用位置**: `SpecialGem.lua` — 炸弹宝石效果计算入口
+
+```lua
+--- @class BombRangeContext
+--- @field baseRange number      -- 基础范围半径（默认 1，即 3×3）
+--- @field position Vector2      -- 炸弹所在位置
+--- @field isChained boolean     -- 是否由连锁触发
+
+--- @return table|nil            -- 返回 { range=2 } 将范围改为 5×5
+---                              -- 范围公式: (2*range+1) × (2*range+1)
+---                              -- range=1 → 3×3, range=2 → 5×5
+fireHook("on_bomb_range_calc", context)
+```
+
+**使用此 Hook 的纪念品**: 硝化甘油
+
+**实现要点**:
+- 修改 `SpecialGem.lua` 中炸弹效果的范围参数，从硬编码改为先查询 Hook
+- **特效同步**: 爆炸粒子扩散半径需跟随 range 缩放（`range/baseRange` 倍），屏幕震动幅度相应加大
+- **边界处理**: 5×5 在 7×7 棋盘边角会超出边界，需 clamp 到棋盘范围内
+- **音效**: range ≥ 2 时切换为更厚重的爆炸音效（低频加重）
+
+---
+
+#### `on_stripe_range_calc` 🌈 传说级
+
+**触发时机**: 条纹宝石计算清除范围时（效果执行前）
+
+**调用位置**: `SpecialGem.lua` — 条纹宝石效果计算入口
+
+```lua
+--- @class StripeRangeContext
+--- @field baseLines number      -- 基础行/列数（默认 1）
+--- @field direction string      -- "horizontal"|"vertical"
+--- @field position Vector2      -- 条纹宝石所在位置
+--- @field isChained boolean     -- 是否由连锁触发
+
+--- @return table|nil            -- 返回 { lines=3 } 将清除范围改为 3 行/列
+---                              -- lines=1 → 清 1 行/列, lines=3 → 清 3 行/列
+---                              -- 清除的行/列以宝石所在行/列为中心向两侧扩展
+fireHook("on_stripe_range_calc", context)
+```
+
+**使用此 Hook 的纪念品**: 最终棱镜
+
+**实现要点**:
+- 修改 `SpecialGem.lua` 中条纹效果的行/列遍历，从单行改为查询 Hook 后按 lines 数遍历
+- **行/列计算**: 以宝石所在行/列为中心，向两侧各扩展 `floor((lines-1)/2)` 行/列
+  - 例：宝石在第 4 行，lines=3 → 清除第 3、4、5 行
+  - 边界 clamp：第 1 行的宝石 lines=3 → 清除第 1、2 行（不越界）
+- **特效同步**: 单线激光变为三线平行激光
+  - 中央线：原始亮度 100%
+  - 两侧线：亮度 70%，略细
+  - 三线同时发射，间距等于格子尺寸
+- **音效**: lines ≥ 3 时切换为多重激光音效（叠加回响）
 
 ---
 
@@ -869,7 +931,7 @@ function MementoManager:unequip(mementoId) end
 | **TurnManager.lua** | `on_turn_start`, `on_turn_end`, `on_enemy_turn_start`, `on_enemy_turn_end`, `on_battle_start`, `on_battle_victory`, `on_battle_skill_activate`, `on_battle_skill_settle`, `on_ultimate_activate` | 🔴 高 |
 | **BuffSystem.lua** | `on_nano_decay`, `on_debuff_damage`, `on_buff_applied` | 🟡 中 |
 | **BattleSceneManager.lua** | `on_combo`, `on_cascade_complete`, `on_board_fill`, `on_special_gem_create` | 🟡 中 |
-| **SpecialGem.lua** | `on_special_gem_triggered`, `on_special_chain` | 🟡 中 |
+| **SpecialGem.lua** | `on_special_gem_triggered`, `on_bomb_range_calc` 🌈, `on_stripe_range_calc` 🌈, `on_special_chain` | 🟡 中 |
 | **RunManager.lua** | `on_shop_enter`, `on_rest_event`, `on_chapter_clear` | 🟢 低（肉鸽框架完善时添加） |
 
 ---

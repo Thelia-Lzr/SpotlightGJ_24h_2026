@@ -12,6 +12,7 @@ local CombatState         = require("Battle.CombatState")
 local BuffSystem          = require("Battle.BuffSystem")
 local Settlement          = require("Battle.Settlement")
 local TurnManager         = require("Battle.TurnManager")
+local MementoManager      = require("Battle.MementoManager")
 local BattleScreen        = require("UI.BattleScreen")
 local BoardView           = require("UI.BoardView")
 local BoardAnimator       = require("Animation.BoardAnimator")
@@ -31,6 +32,8 @@ local buffSystem_ = nil
 local settlement_ = nil
 ---@type table|nil
 local turnManager_ = nil
+---@type table|nil
+local mementoManager_ = nil
 
 -- 游戏配置
 local GAME_CONFIG = {
@@ -57,6 +60,10 @@ function Start()
 end
 
 function Stop()
+    if mementoManager_ then
+        mementoManager_:destroy()
+        mementoManager_ = nil
+    end
     if turnManager_ then
         turnManager_:destroy()
         turnManager_ = nil
@@ -170,15 +177,22 @@ function StartTestBattle()
         settlement_:setEnemyInstance(config.enemyInstance)
     end
 
+    -- P3: 初始化 MementoManager 并注入到各子系统
+    mementoManager_ = MementoManager.new()
+    settlement_:setMementoManager(mementoManager_)
+    combatState_:setMementoManager(mementoManager_)
+    buffSystem_:setMementoManager(mementoManager_)
+
     -- 初始化回合管理器（传入 boardInput 实现回合间输入锁定）
     turnManager_ = TurnManager.new(combatState_, EnemyPanel, config, battle.input)
     turnManager_:setBoard(battle.board)
     turnManager_:setBuffSystem(buffSystem_)
+    turnManager_:setMementoManager(mementoManager_)
 
-    -- 为敌怪实例注入外部依赖（board / buffSystem）
-    if config.enemyInstance and config.enemyInstance.setBoard then
-        config.enemyInstance:setBoard(battle.board)
-    end
+    -- 通知战斗开始（重置计数器 + 触发 on_battle_start Hook）
+    turnManager_:notifyBattleStart()
+
+    -- 为敌怪实例注入外部依赖（buffSystem）
     if config.enemyInstance and config.enemyInstance.setBuffSystem then
         config.enemyInstance:setBuffSystem(buffSystem_)
     end

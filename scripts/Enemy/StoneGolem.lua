@@ -1,14 +1,12 @@
 -- ============================================================================
 -- Enemy/StoneGolem.lua - 石像敌机角色
--- 第一章精英怪，高血量棋盘干扰型
--- 技能「大地震颤」：4 回合充能，12 伤害 + 生成 3 颗石块障碍
--- 被动「岩石护体」：棋盘上每有 1 颗石块，受伤 -1（最多 -3）
--- 反制宝石效果：消除时移除棋盘上 1 颗石块障碍
+-- 第一章精英怪，高血量防御型
+-- 技能「大地震颤」：4 回合充能，30 伤害 + 叠加 3 层岩石护体
+-- 被动「岩石护体」：每层减伤 1（可无限叠加）
+-- 反制宝石效果：每消除 20 颗反制宝石，削减 1 层岩石护体
 -- ============================================================================
 
 local EnemyBase = require("Enemy.EnemyBase")
-local GemTypes  = require("Data.GemTypes")
-local Gem       = require("Match3.Gem")
 local EventBus  = require("Core.EventBus")
 
 local StoneGolem = {}
@@ -40,19 +38,18 @@ local STONEGOLEM_DATA = {
     skills = {
         {
             name       = "大地震颤",
-            desc       = "造成 30 点伤害，并将 3 颗宝石变为石块障碍。",
+            desc       = "造成 30 点伤害，并叠加 3 层岩石护体。",
             maxCharge  = 4,
             damage     = 30,
         },
     },
 }
 
--- 被动：岩石护体 —— 每颗石块减伤 1，最多减 3
-local ROCK_BODY_PER    = 1
-local ROCK_BODY_MAX    = 3
+-- 大地震颤叠加护体层数
+local TREMOR_ROCK_STACKS = 3
 
--- 大地震颤生成石块数量
-local TREMOR_STONE_COUNT = 3
+-- 反制宝石消除：每累计消除 5 颗削减 1 层岩石护体
+local COUNTER_PER_LAYER = 5
 
 --- 创建 StoneGolem 实例
 ---@return table
@@ -60,10 +57,11 @@ function StoneGolem.new()
     local self = EnemyBase.new(STONEGOLEM_DATA)
     setmetatable(self, StoneGolem)
 
-    -- 棋盘引用（由 TurnManager 或外部注入）
-    self.board_ = nil
     -- BuffSystem 引用（外部注入）
     self.buffSystem_ = nil
+
+    -- 反制宝石累计进度（0 ~ COUNTER_PER_LAYER-1）
+    self.counterProgress_ = 0
 
     return self
 end
@@ -74,55 +72,10 @@ function StoneGolem.getData()
     return STONEGOLEM_DATA
 end
 
---- 注入棋盘引用（技能需要操作棋盘）
----@param board table Board 实例
-function StoneGolem:setBoard(board)
-    self.board_ = board
-end
-
---- 注入 BuffSystem 引用（用于同步岩石护体 buff）
+--- 注入 BuffSystem 引用
 ---@param buffSystem table BuffSystem 实例
 function StoneGolem:setBuffSystem(buffSystem)
     self.buffSystem_ = buffSystem
-    -- 初始化时同步一次
-    self:syncRockBodyBuff_()
-end
-
---- 同步「岩石护体」buff 层数 = min(石块数, ROCK_BODY_MAX)
-function StoneGolem:syncRockBodyBuff_()
-    if not self.buffSystem_ then return end
-    local stoneCount = self:countStoneBlocks_()
-    local desiredStacks = math.min(stoneCount * ROCK_BODY_PER, ROCK_BODY_MAX)
-    local currentStacks = self.buffSystem_:getStacks("enemy", "rock_body")
-
-    if desiredStacks > currentStacks then
-        self.buffSystem_:addStacks("enemy", "rock_body", desiredStacks - currentStacks)
-    elseif desiredStacks < currentStacks then
-        self.buffSystem_:removeStacks("enemy", "rock_body", currentStacks - desiredStacks)
-    end
-end
-
---- 统计棋盘上的石块数量
----@return number
-function StoneGolem:countStoneBlocks_()
-    if not self.board_ then return 0 end
-    local count = 0
-    for r = 1, self.board_.rows do
-        for c = 1, self.board_.cols do
-            local gem = self.board_:getGem(r, c)
-            if gem and gem.type == GemTypes.OBSTACLE_STONE then
-                count = count + 1
-            end
-        end
-    end
-    return count
-end
-
---- 计算「岩石护体」被动减伤
----@return number 减伤值（0 ~ ROCK_BODY_MAX）
-function StoneGolem:getRockBodyReduction_()
-    local stoneCount = self:countStoneBlocks_()
-    return math.min(stoneCount * ROCK_BODY_PER, ROCK_BODY_MAX)
 end
 
 --- 覆盖 EnemyBase 的 toBattleConfig，添加被动信息
@@ -132,13 +85,17 @@ function StoneGolem:toBattleConfig()
     config.passives = {
         {
             name = "岩石护体",
-            desc = "棋盘上每有 1 颗石块，受到伤害 -1（最多 -3）。",
+            desc = string.format(
+                "每层减少受到的伤害 1 点（可无限叠加）。大地震颤叠加 %d 层；每消除 %d 颗反制宝石削减 1 层。",
+                TREMOR_ROCK_STACKS, COUNTER_PER_LAYER),
         },
     }
+    -- 附加反制进度阈值信息，供 UI 层读取
+    config.counterPerLayer = COUNTER_PER_LAYER
     return config
 end
 
---- 覆盖：技能释放（大地震颤 — 伤害 + 生成石块）
+--- 覆盖：技能释放（大地震颤 — 伤害 + 叠加岩石护体 buff）
 ---@param index number 技能索引
 ---@param combatState table CombatState 实例
 ---@return table|nil effectData
@@ -155,141 +112,86 @@ function StoneGolem:useSkill(index, combatState)
         combatState:applyDamage("player", damage, "enemy_skill_大地震颤")
     end
 
-    -- 2. 在棋盘上生成石块障碍
-    local stonesSpawned = self:spawnStoneBlocks_(TREMOR_STONE_COUNT)
+    -- 2. 叠加岩石护体 buff
+    local stacksAdded = 0
+    if self.buffSystem_ then
+        self.buffSystem_:addStacks("enemy", "rock_body", TREMOR_ROCK_STACKS)
+        stacksAdded = TREMOR_ROCK_STACKS
+    else
+        print("[StoneGolem] WARNING: No BuffSystem reference, cannot add rock_body stacks")
+    end
 
-    -- 3. 同步岩石护体 buff
-    self:syncRockBodyBuff_()
-
-    print(string.format("[StoneGolem] 大地震颤：造成 %g 点伤害，生成 %g 颗石块",
-        damage, stonesSpawned))
+    print(string.format("[StoneGolem] 大地震颤：造成 %g 点伤害，叠加 %g 层岩石护体",
+        damage, stacksAdded))
 
     return {
         skillName = skill.name,
         damage = damage,
-        stonesSpawned = stonesSpawned,
+        rockBodyStacks = stacksAdded,
     }
 end
 
---- 在棋盘上随机将普通宝石变为石块障碍
----@param count number 需要生成的石块数量
----@return number 实际生成数量
-function StoneGolem:spawnStoneBlocks_(count)
-    if not self.board_ then
-        print("[StoneGolem] WARNING: No board reference, cannot spawn stones")
-        return 0
-    end
-
-    -- 收集所有可转换的普通宝石位置（非障碍、非特殊）
-    local candidates = {}
-    for r = 1, self.board_.rows do
-        for c = 1, self.board_.cols do
-            local gem = self.board_:getGem(r, c)
-            if gem
-                and not GemTypes.isObstacle(gem.type)
-                and gem.special == GemTypes.SPECIAL_NONE
-            then
-                candidates[#candidates + 1] = { row = r, col = c }
-            end
-        end
-    end
-
-    -- 随机选取
-    local spawned = 0
-    for _ = 1, math.min(count, #candidates) do
-        local idx = math.random(1, #candidates)
-        local pos = candidates[idx]
-
-        -- 替换为石块
-        local stoneGem = Gem.new(GemTypes.OBSTACLE_STONE, pos.row, pos.col)
-        self.board_:setGem(pos.row, pos.col, stoneGem)
-        spawned = spawned + 1
-
-        -- 通知视图层更新
-        EventBus.emit("gem_type_changed", {
-            row = pos.row,
-            col = pos.col,
-            newType = GemTypes.OBSTACLE_STONE,
-            gemId = stoneGem.id,
-        })
-
-        -- 从候选列表中移除，避免重复选中
-        candidates[idx] = candidates[#candidates]
-        candidates[#candidates] = nil
-    end
-
-    return spawned
-end
-
---- 从棋盘上移除一颗石块障碍
----@return boolean 是否成功移除
-function StoneGolem:removeOneStoneBlock_()
-    if not self.board_ then return false end
-
-    -- 收集所有石块位置
-    local stones = {}
-    for r = 1, self.board_.rows do
-        for c = 1, self.board_.cols do
-            local gem = self.board_:getGem(r, c)
-            if gem and gem.type == GemTypes.OBSTACLE_STONE then
-                stones[#stones + 1] = { row = r, col = c }
-            end
-        end
-    end
-
-    if #stones == 0 then return false end
-
-    -- 随机移除一颗
-    local pick = stones[math.random(1, #stones)]
-    self.board_:setGem(pick.row, pick.col, nil)
-
-    -- 通知视图层
-    EventBus.emit("obstacle_removed", {
-        row = pick.row,
-        col = pick.col,
-        obstacleType = GemTypes.OBSTACLE_STONE,
-    })
-
-    return true
-end
-
---- 覆盖：消除反制宝石 → 移除棋盘上的石块障碍
+--- 覆盖：消除反制宝石 → 累计进度，每满 20 颗削减 1 层岩石护体
 ---@param matchCount number 消除数量
 ---@param combatState table CombatState 实例
 function StoneGolem:onCounterMatched(matchCount, combatState)
-    local removed = 0
-    for _ = 1, matchCount do
-        if self:removeOneStoneBlock_() then
-            removed = removed + 1
+    if not self.buffSystem_ then
+        print("[StoneGolem] 反制宝石消除但无 BuffSystem 引用")
+        return
+    end
+
+    -- 没有岩石护体时不积攒反制进度
+    local currentStacks = self.buffSystem_:getStacks("enemy", "rock_body")
+    if currentStacks <= 0 then
+        print("[StoneGolem] 无岩石护体，跳过反制进度积攒")
+        return
+    end
+
+    self.counterProgress_ = self.counterProgress_ + matchCount
+
+    local layersToRemove = math.floor(self.counterProgress_ / COUNTER_PER_LAYER)
+    self.counterProgress_ = self.counterProgress_ % COUNTER_PER_LAYER
+
+    if layersToRemove > 0 then
+        local current = self.buffSystem_:getStacks("enemy", "rock_body")
+        local toRemove = math.min(layersToRemove, current)
+        if toRemove > 0 then
+            self.buffSystem_:removeStacks("enemy", "rock_body", toRemove)
         end
+        -- 岩石护体被削至 0 时重置残余进度
+        local remaining = self.buffSystem_:getStacks("enemy", "rock_body")
+        if remaining <= 0 then
+            self.counterProgress_ = 0
+        end
+        print(string.format("[StoneGolem] 反制宝石消除 ×%g → 削减 %g 层岩石护体 (剩余 %g 层)",
+            matchCount, toRemove, remaining))
+    else
+        print(string.format("[StoneGolem] 反制宝石消除 ×%g → 进度 %g/%g",
+            matchCount, self.counterProgress_, COUNTER_PER_LAYER))
     end
 
-    -- 同步岩石护体 buff
-    if removed > 0 then
-        self:syncRockBodyBuff_()
-    end
-
-    print(string.format("[StoneGolem] 反制宝石消除 ×%g → 移除 %g 颗石块", matchCount, removed))
-end
-
---- 覆盖：完整的敌方回合（需要处理被动减伤）
---- 石像接受伤害时减免，但这需要在 CombatState 层面拦截
---- 这里通过 hook applyDamage 前修改伤害值来实现
----@param combatState table CombatState 实例
----@return table turnResult
-function StoneGolem:doTurn(combatState)
-    -- 使用基类的默认回合逻辑
-    return EnemyBase.doTurn(self, combatState)
+    -- 广播进度更新，供 EnemyPanel 显示
+    EventBus.emit("counter_progress_changed", {
+        enemyId   = "StoneGolem",
+        progress  = self.counterProgress_,
+        threshold = COUNTER_PER_LAYER,
+    })
 end
 
 --- 获取「岩石护体」对 enemy 的减伤值（供外部结算系统调用）
---- 优先从 BuffSystem 读取，回退到本地计算
----@return number reduction 减伤量
+---@return number reduction 减伤量（= buff 层数）
 function StoneGolem:getDamageReduction()
     if self.buffSystem_ then
         return self.buffSystem_:getStacks("enemy", "rock_body")
     end
-    return self:getRockBodyReduction_()
+    return 0
+end
+
+--- 获取反制进度（供外部查询）
+---@return number progress 当前进度
+---@return number threshold 满值阈值
+function StoneGolem:getCounterProgress()
+    return self.counterProgress_, COUNTER_PER_LAYER
 end
 
 return StoneGolem

@@ -42,6 +42,16 @@ local buffWidgets_ = {}
 ---@type table<string, boolean>
 local visibleBuffs_ = {}
 
+-- 反制进度 UI 引用
+---@type table|nil
+local counterProgressSection_ = nil
+---@type table|nil
+local counterProgressBar_ = nil
+---@type table|nil
+local counterProgressLabel_ = nil
+---@type number
+local counterThreshold_ = 0
+
 -- 缓存
 local enemyConfig_ = nil
 local maxHp_ = 60
@@ -58,7 +68,7 @@ local BUFF_DISPLAY = {
     rock_body = {
         icon        = "🪨",
         name        = "岩石护体",
-        desc        = "每有1颗石块障碍，受到伤害-1(最多-3)",
+        desc        = "每层减少受到的伤害1点(可无限叠加)，每消除5颗反制宝石削减1层",
         tipColor    = { 180, 160, 120, 230 },
         color       = { 180, 160, 120, 255 },
         bgColor     = { 100, 80, 50, 60 },
@@ -138,7 +148,7 @@ end
 function EnemyPanel.create(enemyData, combatState)
     enemyConfig_ = enemyData
     local stats = enemyData.stats or {}
-    maxHp_ = stats.HP or 60
+    maxHp_ = stats.maxHP or stats.HP or 60
 
     local eValues = combatState:getEnemy()
     currentPortraitStage_ = getPortraitStage(eValues.hp, maxHp_)
@@ -352,6 +362,47 @@ function EnemyPanel.create(enemyData, combatState)
                 visible = false,
             },
 
+            -- 反制进度条（仅石像等有 counterPerLayer 的敌人显示）
+            UI.Panel {
+                id = "enemyCounterProgressSection",
+                width = "90%",
+                flexDirection = "column",
+                gap = 2,
+                visible = false,
+                children = {
+                    UI.Label {
+                        id = "enemyCounterProgressTitle",
+                        text = "⛏ 反制进度",
+                        fontSize = 9,
+                        color = { 180, 160, 120, 200 },
+                        textAlign = "center",
+                    },
+                    UI.Panel {
+                        width = "100%",
+                        height = 8,
+                        backgroundColor = { 40, 35, 30, 200 },
+                        borderRadius = 4,
+                        overflow = "hidden",
+                        children = {
+                            UI.Panel {
+                                id = "enemyCounterProgressBar",
+                                width = "0%",
+                                height = "100%",
+                                backgroundColor = { 200, 170, 100, 220 },
+                                borderRadius = 4,
+                            },
+                        },
+                    },
+                    UI.Label {
+                        id = "enemyCounterProgressLabel",
+                        text = "0/5",
+                        fontSize = 9,
+                        color = { 180, 160, 120, 180 },
+                        textAlign = "center",
+                    },
+                },
+            },
+
             -- 敌人立绘（cover 模式填满容器，避免 contain 平铺伪影）
             UI.Panel {
                 id = "enemyPortraitContainer",
@@ -395,6 +446,19 @@ function EnemyPanel.create(enemyData, combatState)
     nameLabel_   = root_:FindById("enemyName")
     buffSection_ = root_:FindById("enemyBuffSection")
 
+    -- 反制进度引用
+    counterProgressSection_ = root_:FindById("enemyCounterProgressSection")
+    counterProgressBar_     = root_:FindById("enemyCounterProgressBar")
+    counterProgressLabel_   = root_:FindById("enemyCounterProgressLabel")
+
+    -- 记录反制阈值（初始隐藏，只在有岩石护体 buff 时才显示）
+    counterThreshold_ = enemyData.counterPerLayer or 0
+    if counterProgressLabel_ and counterThreshold_ > 0 then
+        counterProgressLabel_:SetStyle({
+            text = string.format("0/%d", counterThreshold_),
+        })
+    end
+
     -- 缓存技能充能 label 引用
     for i = 1, #skillWidgets_ do
         skillWidgets_[i].chargeLabel = root_:FindById("skillCharge_" .. i)
@@ -404,6 +468,7 @@ function EnemyPanel.create(enemyData, combatState)
     EventBus.on("combat_value_changed", EnemyPanel.onValueChanged_)
     EventBus.on("buff_changed", EnemyPanel.onBuffChanged_)
     EventBus.on("buff_expired", EnemyPanel.onBuffExpired_)
+    EventBus.on("counter_progress_changed", EnemyPanel.onCounterProgressChanged_)
 
     return root_
 end
@@ -413,6 +478,7 @@ function EnemyPanel.destroy()
     EventBus.off("combat_value_changed", EnemyPanel.onValueChanged_)
     EventBus.off("buff_changed", EnemyPanel.onBuffChanged_)
     EventBus.off("buff_expired", EnemyPanel.onBuffExpired_)
+    EventBus.off("counter_progress_changed", EnemyPanel.onCounterProgressChanged_)
     root_ = nil
     hpBar_ = nil
     hpLabel_ = nil
@@ -425,6 +491,10 @@ function EnemyPanel.destroy()
     buffSection_ = nil
     buffWidgets_ = {}
     visibleBuffs_ = {}
+    counterProgressSection_ = nil
+    counterProgressBar_ = nil
+    counterProgressLabel_ = nil
+    counterThreshold_ = 0
     skillWidgets_ = {}
     skillCharges_ = {}
 end
@@ -722,6 +792,24 @@ function EnemyPanel.onBuffChanged_(data)
     else
         EnemyPanel.removeBuff_(buffId)
     end
+
+    -- rock_body buff 变化时联动反制进度条显示/隐藏
+    if buffId == "rock_body" and counterThreshold_ > 0 and counterProgressSection_ then
+        if newStacks > 0 then
+            counterProgressSection_:SetStyle({ visible = true })
+        else
+            -- 岩石护体清零：隐藏并重置进度条
+            counterProgressSection_:SetStyle({ visible = false })
+            if counterProgressBar_ then
+                counterProgressBar_:SetStyle({ width = "0%" })
+            end
+            if counterProgressLabel_ then
+                counterProgressLabel_:SetStyle({
+                    text = string.format("0/%d", counterThreshold_),
+                })
+            end
+        end
+    end
 end
 
 --- 响应 buff_expired 事件
@@ -729,6 +817,19 @@ end
 function EnemyPanel.onBuffExpired_(data)
     if data.target ~= "enemy" then return end
     EnemyPanel.removeBuff_(data.buffId)
+
+    -- rock_body 过期时隐藏并重置反制进度条
+    if data.buffId == "rock_body" and counterThreshold_ > 0 and counterProgressSection_ then
+        counterProgressSection_:SetStyle({ visible = false })
+        if counterProgressBar_ then
+            counterProgressBar_:SetStyle({ width = "0%" })
+        end
+        if counterProgressLabel_ then
+            counterProgressLabel_:SetStyle({
+                text = string.format("0/%d", counterThreshold_),
+            })
+        end
+    end
 end
 
 --- 移除指定 buff widget，无活跃 buff 时隐藏整个区域
@@ -750,6 +851,45 @@ function EnemyPanel.removeBuff_(buffId)
     end
     if not hasAny and buffSection_ then
         buffSection_:SetStyle({ visible = false })
+    end
+end
+
+-- ============================================================================
+-- 反制进度更新
+-- ============================================================================
+
+--- 响应 counter_progress_changed 事件
+---@param data table { enemyId, progress, threshold }
+function EnemyPanel.onCounterProgressChanged_(data)
+    if counterThreshold_ <= 0 then return end
+
+    local progress  = data.progress  or 0
+    local threshold = data.threshold or counterThreshold_
+    local pct = math.min(1, progress / threshold)
+
+    if counterProgressBar_ then
+        counterProgressBar_:SetStyle({
+            width = string.format("%.1f%%", pct * 100),
+        })
+    end
+
+    if counterProgressLabel_ then
+        counterProgressLabel_:SetStyle({
+            text = string.format("%d/%d", math.floor(progress), math.floor(threshold)),
+        })
+    end
+
+    -- 进度变化时播放脉冲动画
+    if counterProgressSection_ then
+        counterProgressSection_:Animate({
+            keyframes = {
+                [0]   = { scale = 1.05 },
+                [0.5] = { scale = 1.0 },
+                [1]   = { scale = 1.0 },
+            },
+            duration = 0.2,
+            easing = "easeOut",
+        })
     end
 end
 
