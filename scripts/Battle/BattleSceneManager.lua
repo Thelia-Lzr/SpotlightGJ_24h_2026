@@ -446,6 +446,35 @@ function BattleSceneManager:startSkillCascade_()
         end
     end
 
+    -- ①.2 共振引爆特殊处理：收集未标记移除但波及范围内有被标记宝石的特殊宝石
+    -- 共振引爆不消除特殊宝石自身，但需要播放它们的触发特效
+    if #triggeredSpecials == 0 then
+        for r = 1, self.board.rows do
+            for c = 1, self.board.cols do
+                local gem = self.board:getGem(r, c)
+                if gem and gem.special ~= GemTypes.SPECIAL_NONE
+                    and not gem.markedForRemoval then
+                    -- 检查该特殊宝石的波及范围内是否有被标记的宝石
+                    local targets = SpecialGem.computeTriggerTargets(self.board, gem)
+                    local hasMarkedTarget = false
+                    for _, tgt in ipairs(targets) do
+                        local tgtGem = self.board:getGem(tgt.row, tgt.col)
+                        if tgtGem and tgtGem.markedForRemoval then
+                            hasMarkedTarget = true
+                            break
+                        end
+                    end
+                    if hasMarkedTarget then
+                        triggeredSpecials[#triggeredSpecials + 1] = {
+                            gem = gem,
+                            targets = targets,
+                        }
+                    end
+                end
+            end
+        end
+    end
+
     -- ①.5 连锁解析：触发的特殊宝石消除额外格子
     if #triggeredSpecials > 0 then
         local chainClearSet = SpecialGem.resolveChain(self.board, triggeredSpecials)

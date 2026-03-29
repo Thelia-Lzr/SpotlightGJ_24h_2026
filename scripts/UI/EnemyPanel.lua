@@ -268,11 +268,11 @@ function EnemyPanel.create(enemyData, combatState)
         height = "100%",
         flexDirection = "column",
         alignItems = "center",
-        paddingTop = 8,
-        paddingBottom = 8,
-        paddingLeft = 4,
-        paddingRight = 4,
-        gap = 4,
+        paddingTop = 4,
+        paddingBottom = 2,
+        paddingLeft = 2,
+        paddingRight = 2,
+        gap = 2,
         children = {
             -- 敌人名称
             UI.Label {
@@ -287,12 +287,13 @@ function EnemyPanel.create(enemyData, combatState)
             -- 属性面板（仅 ATK）
             UI.Panel {
                 id = "enemyStats",
+                flexShrink = 1,
                 backgroundColor = { 0, 0, 0, 100 },
                 borderRadius = 6,
-                paddingTop = 3,
-                paddingBottom = 3,
-                paddingLeft = 8,
-                paddingRight = 8,
+                paddingTop = 2,
+                paddingBottom = 2,
+                paddingLeft = 6,
+                paddingRight = 6,
                 children = {
                     UI.Label {
                         id = "enemyAtkLabel",
@@ -308,7 +309,8 @@ function EnemyPanel.create(enemyData, combatState)
                 id = "enemyHpSection",
                 width = "90%",
                 flexDirection = "column",
-                gap = 2,
+                flexShrink = 1,
+                gap = 1,
                 children = {
                     UI.Panel {
                         width = "100%",
@@ -341,7 +343,8 @@ function EnemyPanel.create(enemyData, combatState)
                 id = "enemyShieldRow",
                 width = "90%",
                 flexDirection = "column",
-                gap = 2,
+                flexShrink = 1,
+                gap = 1,
                 visible = eValues.shield > 0,
                 children = {
                     UI.Panel {
@@ -378,7 +381,8 @@ function EnemyPanel.create(enemyData, combatState)
                 flexWrap = "wrap",
                 justifyContent = "center",
                 alignItems = "center",
-                gap = 4,
+                flexShrink = 1,
+                gap = 3,
                 visible = false,
             },
 
@@ -387,7 +391,8 @@ function EnemyPanel.create(enemyData, combatState)
                 id = "enemyCounterProgressSection",
                 width = "90%",
                 flexDirection = "column",
-                gap = 2,
+                flexShrink = 1,
+                gap = 1,
                 visible = false,
                 children = {
                     UI.Label {
@@ -428,7 +433,8 @@ function EnemyPanel.create(enemyData, combatState)
                 id = "enemySilenceCounterSection",
                 width = "90%",
                 flexDirection = "column",
-                gap = 2,
+                flexShrink = 1,
+                gap = 1,
                 visible = false,
                 children = {
                     UI.Label {
@@ -469,7 +475,8 @@ function EnemyPanel.create(enemyData, combatState)
                 id = "enemyEntangleCounterSection",
                 width = "90%",
                 flexDirection = "column",
-                gap = 2,
+                flexShrink = 1,
+                gap = 1,
                 visible = false,
                 children = {
                     UI.Label {
@@ -506,9 +513,12 @@ function EnemyPanel.create(enemyData, combatState)
             },
 
             -- 敌人立绘（cover 模式填满容器，避免 contain 平铺伪影）
+            -- flexShrink=0 + minHeight 保证立绘不被挤出面板
             UI.Panel {
                 id = "enemyPortraitContainer",
                 flex = 1,
+                flexShrink = 0,
+                minHeight = 80,
                 width = "100%",
                 justifyContent = "center",
                 alignItems = "center",
@@ -529,9 +539,10 @@ function EnemyPanel.create(enemyData, combatState)
                 id = "enemySkillArea",
                 flexDirection = "row",
                 justifyContent = "center",
-                gap = 8,
-                paddingTop = 4,
-                paddingBottom = 4,
+                flexShrink = 1,
+                gap = 6,
+                paddingTop = 2,
+                paddingBottom = 2,
                 children = skillChildren,
             } or nil,
         },

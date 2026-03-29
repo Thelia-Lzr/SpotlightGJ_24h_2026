@@ -1,22 +1,2 @@
-# 构建产物
 .build/
 dist/
-
-# 引擎内部目录（只读，非用户代码）
-engine-docs/
-examples/
-templates/
-urhox-libs/
-schemas/
-lua-tools/
-.emmylua/
-.claude/
-.tmp/
-prompts/
-
-# NFS 临时文件
-.nfs*
-
-# 项目配置
-.project/
-logs/

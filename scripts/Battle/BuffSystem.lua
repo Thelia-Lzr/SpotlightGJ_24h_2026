@@ -38,14 +38,14 @@ BUFF_DEFS["rock_body"] = {
 }
 
 -- 缠绕 debuff（食人花「藤蔓缠绕」施加）
--- 每层使玩家造成的伤害 -15%（2 层 = -30%），不自动衰减
--- 己方每消除 10 颗反制宝石削减 1 层
+-- 每层使玩家造成的伤害 -20%（2 层 = -40%），不自动衰减
+-- 己方每消除反制宝石削减层数
 BUFF_DEFS["entangle"] = {
     id           = "entangle",
     name         = "缠绕",
     maxStacks    = 3,
     decayPerTurn = 0,           -- 不自动衰减，需通过反制宝石削减
-    damageReduce = 0.15,        -- 每层减伤 15%
+    damageReduce = 0.20,        -- 每层减伤 20%
 }
 
 -- 中毒 debuff（食人花「毒孢喷射」施加）

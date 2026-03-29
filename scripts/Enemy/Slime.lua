@@ -17,8 +17,8 @@ local SLIME_DATA = {
     isTest = false,
 
     -- 基础属性
-    HP  = 120,
-    ATK = 8,
+    HP  = 145,
+    ATK = 10,
 
     -- 立绘资源（占位路径，待美术提供）
     portraits = {
@@ -33,9 +33,9 @@ local SLIME_DATA = {
     skills = {
         {
             name       = "\u{51dd}\u{80f6}\u{5f39}\u{5c04}",  -- 凝胶弹射
-            desc       = "\u{5411}\u{73a9}\u{5bb6}\u{5f39}\u{5c04}\u{4e00}\u{56e2}\u{51dd}\u{80f6}\u{ff0c}\u{9020}\u{6210} 20 \u{70b9}\u{4f24}\u{5bb3}\u{3002}",
+            desc       = "\u{5411}\u{73a9}\u{5bb6}\u{5f39}\u{5c04}\u{4e00}\u{56e2}\u{51dd}\u{80f6}\u{ff0c}\u{9020}\u{6210} 24 \u{70b9}\u{4f24}\u{5bb3}\u{3002}",
             maxCharge  = 3,
-            damage     = 20,
+            damage     = 24,
         },
     },
 }

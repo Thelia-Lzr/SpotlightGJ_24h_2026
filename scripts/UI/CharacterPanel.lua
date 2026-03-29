@@ -568,11 +568,11 @@ function CharacterPanel.create(playerData, combatState)
         height = "100%",
         flexDirection = "column",
         alignItems = "center",
-        paddingTop = 8,
-        paddingBottom = 8,
-        paddingLeft = 4,
-        paddingRight = 4,
-        gap = 4,
+        paddingTop = 4,
+        paddingBottom = 2,
+        paddingLeft = 2,
+        paddingRight = 2,
+        gap = 2,
         children = {
             -- 角色名称
             UI.Label {
@@ -590,13 +590,14 @@ function CharacterPanel.create(playerData, combatState)
                 flexDirection = "row",
                 justifyContent = "center",
                 alignItems = "center",
+                flexShrink = 1,
                 backgroundColor = { 0, 0, 0, 100 },
                 borderRadius = 6,
-                paddingTop = 3,
-                paddingBottom = 3,
-                paddingLeft = 6,
-                paddingRight = 6,
-                gap = 5,
+                paddingTop = 2,
+                paddingBottom = 2,
+                paddingLeft = 4,
+                paddingRight = 4,
+                gap = 4,
                 children = {
                     UI.Label {
                         id = "atkLabel",
@@ -624,7 +625,8 @@ function CharacterPanel.create(playerData, combatState)
                 id = "hpSection",
                 width = "90%",
                 flexDirection = "column",
-                gap = 2,
+                flexShrink = 1,
+                gap = 1,
                 children = {
                     -- HP 条容器
                     UI.Panel {
@@ -659,7 +661,8 @@ function CharacterPanel.create(playerData, combatState)
                 id = "shieldRow",
                 width = "90%",
                 flexDirection = "column",
-                gap = 2,
+                flexShrink = 1,
+                gap = 1,
                 visible = pValues.shield > 0,
                 children = {
                     UI.Panel {
@@ -693,9 +696,12 @@ function CharacterPanel.create(playerData, combatState)
 
             -- 角色立绘（cover 模式填满容器，避免 contain 平铺伪影）
             -- Buff、反制进度条以绝对定位叠加在立绘上方，避免出现时挤压 flex 布局导致立绘变矮
+            -- flexShrink=0 + minHeight 保证立绘不被挤出面板
             UI.Panel {
                 id = "portraitContainer",
                 flex = 1,
+                flexShrink = 0,
+                minHeight = 80,
                 width = "100%",
                 justifyContent = "center",
                 alignItems = "center",
@@ -829,9 +835,10 @@ function CharacterPanel.create(playerData, combatState)
                 flexDirection = "row",
                 justifyContent = "center",
                 alignItems = "flex-end",
-                gap = 6,
-                paddingTop = 4,
-                paddingBottom = 4,
+                flexShrink = 1,
+                gap = 4,
+                paddingTop = 2,
+                paddingBottom = 2,
                 children = {
                     passiveCircle,
                     battleSkillCircle,

@@ -43,6 +43,10 @@ local hoverTipLabel_ = nil
 
 local HOVER_DELAY = 1.0  -- 1 秒后显示
 
+-- 拖拽视觉反馈状态
+---@type number|nil 正在拖拽的 gemId
+local dragGemId_ = nil
+
 -- 宝石类型中文名称映射
 local GEM_TYPE_NAMES = {
     [GemTypes.ATTACK]       = "攻击",
@@ -154,11 +158,35 @@ function BoardView.create(board, imageMap, boardInput)
     }
     boardPanel_:AddChild(hoverTipWidget_)
 
+    -- 棋盘面板全局指针事件（处理拖拽移出宝石区域的情况）
+    boardPanel_:OnEvent("pointermove", function(event, widget)
+        if boardInput_ and board_ and dragGemId_ then
+            local w = gemWidgets_[dragGemId_]
+            if w and not boardInput_.dragResolved then
+                local dx, dy = boardInput_:onDragMove(event.x, event.y, board_)
+                w:SetStyle({ translateX = dx, translateY = dy })
+            end
+        end
+    end)
+    boardPanel_:OnEvent("pointerup", function(event, widget)
+        if boardInput_ and dragGemId_ then
+            local w = gemWidgets_[dragGemId_]
+            if w and not boardInput_.dragResolved then
+                w:SetStyle({ translateX = 0, translateY = 0 })
+                boardInput_:cancelDrag()
+            else
+                boardInput_:onDragEnd()
+            end
+            dragGemId_ = nil
+        end
+    end)
+
     -- 监听事件
     EventBus.on("gem_selected", BoardView.onGemSelected_)
     EventBus.on("gem_deselected", BoardView.onGemDeselected_)
     EventBus.on("specials_synthesized", BoardView.onSpecialsSynthesized_)
     EventBus.on("fallback_gem_created", BoardView.onFallbackGemCreated_)
+    EventBus.on("drag_ended", BoardView.onDragEnded_)
 
     return boardPanel_
 end
@@ -245,6 +273,7 @@ function BoardView.destroy()
     EventBus.off("gem_deselected", BoardView.onGemDeselected_)
     EventBus.off("specials_synthesized", BoardView.onSpecialsSynthesized_)
     EventBus.off("fallback_gem_created", BoardView.onFallbackGemCreated_)
+    EventBus.off("drag_ended", BoardView.onDragEnded_)
     gemWidgets_ = {}
     overlayWidgets_ = {}
     boardPanel_ = nil
@@ -258,6 +287,7 @@ function BoardView.destroy()
     hoverTipVisible_ = false
     hoverTipWidget_ = nil
     hoverTipLabel_ = nil
+    dragGemId_ = nil
 end
 
 -- ============================================================================
@@ -282,24 +312,51 @@ function BoardView.createGemWidget_(gem)
         backgroundSize = "contain",
         borderRadius = 4,
         pointerEvents = "auto",
-        onClick = function(self)
+        -- 拖拽交互：按下开始拖拽
+        onPointerDown = function(event, self)
             if boardInput_ and board_ then
-                boardInput_:onCellClicked(gem.row, gem.col, board_)
+                dragGemId_ = gemId
+                boardInput_:onDragStart(gem.row, gem.col, event.x, event.y, board_)
             end
         end,
-        onPointerEnter = function(self)
+        -- 拖拽移动：跟随手指偏移 + 判定方向
+        onPointerMove = function(event, self)
+            if boardInput_ and board_ and dragGemId_ == gemId then
+                local dx, dy = boardInput_:onDragMove(event.x, event.y, board_)
+                -- 视觉反馈：宝石跟随手指偏移
+                if not boardInput_.dragResolved then
+                    self:SetStyle({ translateX = dx, translateY = dy })
+                end
+            end
+        end,
+        -- 拖拽结束：松开手指
+        onPointerUp = function(event, self)
+            if boardInput_ and dragGemId_ == gemId then
+                -- 未触发交换时视为点击：走点击选中逻辑
+                if not boardInput_.dragResolved then
+                    self:SetStyle({ translateX = 0, translateY = 0 })
+                    boardInput_:cancelDrag()
+                    boardInput_:onCellClicked(gem.row, gem.col, board_)
+                else
+                    boardInput_:onDragEnd()
+                end
+                dragGemId_ = nil
+            end
+        end,
+        onPointerEnter = function(event, self)
             hoverGemId_ = gemId
             hoverTimer_ = 0
             hoverTipVisible_ = false
             if hoverTipWidget_ then hoverTipWidget_:SetVisible(false) end
         end,
-        onPointerLeave = function(self)
+        onPointerLeave = function(event, self)
             if hoverGemId_ == gemId then
                 hoverGemId_ = nil
                 hoverTimer_ = 0
                 hoverTipVisible_ = false
                 if hoverTipWidget_ then hoverTipWidget_:SetVisible(false) end
             end
+            -- 拖拽移出时通过全局 pointerMove 继续（pointerUp 仍能收到）
         end,
     }
 
@@ -371,6 +428,17 @@ function BoardView.startBreathingAnim_(overlay)
         duration = Config.ANIM.SPECIAL_BREATHING * cycles,
         easing = "linear",
     })
+end
+
+--- 拖拽结束后重置宝石视觉偏移
+function BoardView.onDragEnded_()
+    if dragGemId_ then
+        local w = gemWidgets_[dragGemId_]
+        if w then
+            w:SetStyle({ translateX = 0, translateY = 0 })
+        end
+        dragGemId_ = nil
+    end
 end
 
 --- 选中高亮
