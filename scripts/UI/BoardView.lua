@@ -90,8 +90,8 @@ function BoardView.create(board, imageMap, boardInput)
     -- 手机端棋盘自动适配：缩放至屏幕高度，保证逻辑高度 >= 360px
     local mobileScale = nil
     if PlatformUtils.IsMobilePlatform() then
-        local screenH = graphics:GetHeight() / graphics:GetDPR()
-        local screenW = graphics:GetWidth() / graphics:GetDPR()
+        local screenH = UI.GetHeight()
+        local screenW = UI.GetWidth()
         -- 按屏幕高度缩放（flexbox 居中会自动产生上下等距 padding）
         local scaleH = screenH / boardH
         -- 确保不超出中栏宽度（64%）

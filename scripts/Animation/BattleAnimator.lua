@@ -137,6 +137,11 @@ function BattleAnimator.handleValueChanged_(data)
             -- 扣血 → 伤害数字
             local category = BattleAnimator.getDamageCategory_(source)
             BattleAnimator.mergeNumber_(target, "damage", category, math.abs(delta))
+
+            -- 玩家攻击敌人时也播放斩击特效
+            if target == "enemy" then
+                BattleAnimator.playSlashEffect_("enemy", math.abs(delta))
+            end
         else
             -- 回血 → 回复数字
             BattleAnimator.mergeNumber_(target, "heal", "heal", delta)
@@ -294,9 +299,9 @@ function BattleAnimator.createNumberWidget_(target, category, value, slotType)
     local color = NUMBER_COLORS[category] or { 255, 255, 255, 255 }
     local prefix = BattleAnimator.getPrefix_(slotType)
 
-    -- 估算屏幕坐标
-    local sw = graphics:GetWidth() / graphics:GetDPR()
-    local sh = graphics:GetHeight() / graphics:GetDPR()
+    -- 估算屏幕坐标（使用 UI 设计坐标系）
+    local sw = UI.GetWidth()
+    local sh = UI.GetHeight()
 
     -- 目标位置：player → 左栏中央偏上，enemy → 右栏中央偏上
     local posX, posY
@@ -352,9 +357,11 @@ end
 
 --- 斩击特效常量
 local SLASH_DURATION = 0.35
-local SLASH_COLOR = { 255, 50, 40, 220 }
-local SLASH_WIDTH = 120
-local SLASH_THICKNESS = 3
+local SLASH_COLOR = { 255, 50, 40, 230 }
+local SLASH_GLOW_COLOR = { 255, 80, 60, 100 }
+local SLASH_WIDTH = 130
+local SLASH_THICKNESS = 5
+local SLASH_GLOW_THICKNESS = 14
 
 --- 创建单条斩痕 widget
 ---@param posX number 中心 X
@@ -365,6 +372,22 @@ local SLASH_THICKNESS = 3
 function BattleAnimator.createSlashLine_(posX, posY, angle, delay)
     if not overlayLayer_ then return nil end
 
+    -- 外层发光层（更宽更柔和，模拟光晕）
+    local glow = UI.Panel {
+        position = "absolute",
+        left = posX - SLASH_WIDTH / 2,
+        top = posY - SLASH_GLOW_THICKNESS / 2,
+        width = SLASH_WIDTH,
+        height = SLASH_GLOW_THICKNESS,
+        backgroundColor = SLASH_GLOW_COLOR,
+        borderRadius = SLASH_GLOW_THICKNESS / 2,
+        transform = { rotate = angle },
+        opacity = 0,
+        pointerEvents = "none",
+    }
+    overlayLayer_:AddChild(glow)
+
+    -- 内层实线（更亮更细）
     local line = UI.Panel {
         position = "absolute",
         left = posX - SLASH_WIDTH / 2,
@@ -372,31 +395,32 @@ function BattleAnimator.createSlashLine_(posX, posY, angle, delay)
         width = SLASH_WIDTH,
         height = SLASH_THICKNESS,
         backgroundColor = SLASH_COLOR,
-        borderRadius = 2,
+        borderRadius = SLASH_THICKNESS / 2,
         transform = { rotate = angle },
         opacity = 0,
         pointerEvents = "none",
     }
     overlayLayer_:AddChild(line)
 
-    -- 延迟后播放：快速划入 + 残留淡出
-    local timer = delay
-    local started = false
-
-    -- 用一个每帧检查的方式实现延迟（Animate 本身不支持 delay）
+    -- 延迟后播放（传入 angle 以在动画中保持旋转）
     if delay <= 0 then
-        BattleAnimator.animateSlashLine_(line)
+        BattleAnimator.animateSlashLine_(line, angle)
+        BattleAnimator.animateSlashLine_(glow, angle)
     else
-        -- 先设为不可见，通过 opacity 控制
         line:Animate({
-            keyframes = {
-                [0] = { opacity = 0 },
-                [1] = { opacity = 0 },
-            },
+            keyframes = { [0] = { opacity = 0 }, [1] = { opacity = 0 } },
             duration = delay,
             fillMode = "forwards",
             onComplete = function()
-                BattleAnimator.animateSlashLine_(line)
+                BattleAnimator.animateSlashLine_(line, angle)
+            end,
+        })
+        glow:Animate({
+            keyframes = { [0] = { opacity = 0 }, [1] = { opacity = 0 } },
+            duration = delay,
+            fillMode = "forwards",
+            onComplete = function()
+                BattleAnimator.animateSlashLine_(glow, angle)
             end,
         })
     end
@@ -404,16 +428,17 @@ function BattleAnimator.createSlashLine_(posX, posY, angle, delay)
     return line
 end
 
---- 播放单条斩痕动画
+--- 播放单条斩痕动画（关键帧中保持 rotate，防止被 scaleX 覆盖）
 ---@param line table widget
-function BattleAnimator.animateSlashLine_(line)
+---@param angle number 旋转角度
+function BattleAnimator.animateSlashLine_(line, angle)
     if not line then return end
     line:Animate({
         keyframes = {
-            [0]   = { opacity = 0, scaleX = 0.3 },
-            [0.2] = { opacity = 1, scaleX = 1.0 },
-            [0.5] = { opacity = 0.8, scaleX = 1.0 },
-            [1]   = { opacity = 0, scaleX = 1.2 },
+            [0]   = { opacity = 0, scaleX = 0.3, rotate = angle },
+            [0.2] = { opacity = 1, scaleX = 1.0, rotate = angle },
+            [0.5] = { opacity = 0.8, scaleX = 1.0, rotate = angle },
+            [1]   = { opacity = 0, scaleX = 1.2, rotate = angle },
         },
         duration = SLASH_DURATION,
         easing = "easeOut",
@@ -424,14 +449,14 @@ function BattleAnimator.animateSlashLine_(line)
     })
 end
 
---- 播放斩击特效（X 形双斩痕）
+--- 播放斩击特效（X 形双斩痕 + 碎片 + 面板泛红）
 ---@param target string "player"|"enemy"
 ---@param damage number 伤害值（用于判定强度，预留）
 function BattleAnimator.playSlashEffect_(target, damage)
     if not overlayLayer_ then return end
 
-    local sw = graphics:GetWidth() / graphics:GetDPR()
-    local sh = graphics:GetHeight() / graphics:GetDPR()
+    local sw = UI.GetWidth()
+    local sh = UI.GetHeight()
 
     -- 目标中心位置
     local cx, cy
@@ -443,18 +468,85 @@ function BattleAnimator.playSlashEffect_(target, damage)
         cy = sh * 0.45
     end
 
-    -- 双斩痕：一条 -30°，一条 30°，第二条延迟 0.08s
-    BattleAnimator.createSlashLine_(cx, cy, -30, 0)
-    BattleAnimator.createSlashLine_(cx, cy, 30, 0.08)
+    -- 双斩痕：X 形斜劈，-50° 和 50°，第二条延迟 0.08s
+    BattleAnimator.createSlashLine_(cx, cy, -50, 0)
+    BattleAnimator.createSlashLine_(cx, cy, 50, 0.08)
 
-    -- 红色闪光覆盖层
+    -- 碎片散射（6~8 个小碎片从中心飞散）
+    BattleAnimator.spawnDebris_(cx, cy)
+
+    -- 面板泛红闪烁
+    BattleAnimator.playHitFlash_(cx, cy)
+end
+
+-- ============================================================================
+-- 碎片散射特效
+-- ============================================================================
+
+--- 在指定位置生成碎片散射
+---@param cx number 中心 X
+---@param cy number 中心 Y
+function BattleAnimator.spawnDebris_(cx, cy)
+    if not overlayLayer_ then return end
+
+    local debrisCount = math.random(6, 8)
+    for i = 1, debrisCount do
+        local size = math.random(3, 6)
+        local angle = math.random() * 360
+        local dist = math.random(30, 65)
+        local rad = math.rad(angle)
+        local dx = math.cos(rad) * dist
+        local dy = math.sin(rad) * dist
+
+        local alpha = math.random(180, 240)
+        local piece = UI.Panel {
+            position = "absolute",
+            left = cx - size / 2,
+            top = cy - size / 2,
+            width = size,
+            height = size,
+            backgroundColor = { 255, math.random(40, 90), math.random(30, 60), alpha },
+            borderRadius = math.random(0, 1) == 0 and 0 or size / 2,
+            transform = { rotate = math.random(0, 90) },
+            opacity = 0,
+            pointerEvents = "none",
+        }
+        overlayLayer_:AddChild(piece)
+
+        piece:Animate({
+            keyframes = {
+                [0]   = { opacity = 1, translateX = 0, translateY = 0, scale = 1.0 },
+                [0.5] = { opacity = 0.8, translateX = dx * 0.7, translateY = dy * 0.7, scale = 0.8 },
+                [1]   = { opacity = 0, translateX = dx, translateY = dy, scale = 0.3 },
+            },
+            duration = 0.3 + math.random() * 0.15,
+            easing = "easeOut",
+            fillMode = "forwards",
+            onComplete = function()
+                if piece then piece:Destroy() end
+            end,
+        })
+    end
+end
+
+-- ============================================================================
+-- 受击面板泛红闪烁
+-- ============================================================================
+
+--- 在受击位置播放红色闪光覆盖
+---@param cx number 中心 X
+---@param cy number 中心 Y
+function BattleAnimator.playHitFlash_(cx, cy)
+    if not overlayLayer_ then return end
+
+    -- 红色圆形闪光
     local flash = UI.Panel {
         position = "absolute",
-        left = cx - 60,
-        top = cy - 60,
-        width = 120,
-        height = 120,
-        borderRadius = 60,
+        left = cx - 70,
+        top = cy - 70,
+        width = 140,
+        height = 140,
+        borderRadius = 70,
         backgroundColor = { 255, 30, 20, 0 },
         pointerEvents = "none",
     }
@@ -462,15 +554,47 @@ function BattleAnimator.playSlashEffect_(target, damage)
 
     flash:Animate({
         keyframes = {
-            [0]   = { opacity = 0, scale = 0.5 },
-            [0.3] = { opacity = 0.3, scale = 1.0 },
-            [1]   = { opacity = 0, scale = 1.3 },
+            [0]   = { opacity = 0, scale = 0.4 },
+            [0.25] = { opacity = 0.35, scale = 1.0 },
+            [1]   = { opacity = 0, scale = 1.4 },
         },
         duration = 0.3,
         easing = "easeOut",
         fillMode = "forwards",
         onComplete = function()
             if flash then flash:Destroy() end
+        end,
+    })
+
+    -- 面板区域泛红矩形（覆盖整个面板区域短暂泛红）
+    local sw = UI.GetWidth()
+    local sh = UI.GetHeight()
+    local panelW = sw * 0.18
+    local panelH = sh * 0.55
+    local redOverlay = UI.Panel {
+        position = "absolute",
+        left = cx - panelW / 2,
+        top = cy - panelH / 2,
+        width = panelW,
+        height = panelH,
+        borderRadius = 10,
+        backgroundColor = { 255, 20, 20, 0 },
+        pointerEvents = "none",
+    }
+    overlayLayer_:AddChild(redOverlay)
+
+    redOverlay:Animate({
+        keyframes = {
+            [0]   = { opacity = 0 },
+            [0.2] = { opacity = 0.18 },
+            [0.5] = { opacity = 0.10 },
+            [1]   = { opacity = 0 },
+        },
+        duration = 0.35,
+        easing = "easeOut",
+        fillMode = "forwards",
+        onComplete = function()
+            if redOverlay then redOverlay:Destroy() end
         end,
     })
 end

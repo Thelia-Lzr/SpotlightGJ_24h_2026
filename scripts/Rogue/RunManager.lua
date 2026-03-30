@@ -64,7 +64,9 @@ function RunManager.new(callbacks)
     -- 奖励来源标记（供 UI 显示不同标题）
     self.rewardSource = "battle"  -- "battle" / "shrine" / "event"
 
-    -- 商店当前商品列表（进入商店时生成）
+    -- 商店商品列表：按卡片 ID 索引，每个商店卡独立商品
+    self.shopItemsMap = {}
+    -- 当前商店的商品列表引用（兼容外部读取 self.shopItems）
     self.shopItems = {}
 
     return self
@@ -85,6 +87,8 @@ function RunManager:startRun()
     self.battlesSinceLastMemento = 0
     self.lastCoinReward = 0
     self.currentCard = nil
+    self.shopItemsMap = {}
+    self.shopItems = {}
 
     -- 同步到 GameState
     GameState.resetForNewRun()
@@ -506,9 +510,11 @@ end
 
 --- 进入商店时调用（生成商品 + 应用商人印记恢复）
 function RunManager:enterShop()
-    -- 首次进入才生成商品，暂离后重进保留已有商品
-    if not self.shopItems or #self.shopItems == 0 then
-        self.shopItems = self:generateShopItems_()
+    local cardId = self.currentShopCardId or "_default"
+
+    -- 首次进入该商店卡才生成商品，暂离后重进保留已有商品
+    if not self.shopItemsMap[cardId] or #self.shopItemsMap[cardId] == 0 then
+        self.shopItemsMap[cardId] = self:generateShopItems_()
 
         -- 商人印记：仅首次进入商店恢复 HP
         local shopHeal = self:getShopHealAmount_()
@@ -521,6 +527,9 @@ function RunManager:enterShop()
             end
         end
     end
+
+    -- 将当前商店卡的商品列表设为活跃引用
+    self.shopItems = self.shopItemsMap[cardId]
 
     self:setState_(RunManager.STATE_SHOP)
 end
@@ -594,6 +603,8 @@ function RunManager:dismissShopCard()
     if cardId then
         -- 正式从事件池移除
         self.eventPool:selectCardById(cardId)
+        -- 清除该商店卡的商品数据
+        self.shopItemsMap[cardId] = nil
         self.currentShopCardId = nil
     end
     self.shopItems = {}

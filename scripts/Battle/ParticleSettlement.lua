@@ -8,6 +8,7 @@
 local Config   = require("Core.Config")
 local EventBus = require("Core.EventBus")
 local GemTypes = require("Data.GemTypes")
+local UI       = require("urhox-libs/UI")
 
 local ParticleSettlement = {}
 ParticleSettlement.__index = ParticleSettlement
@@ -78,9 +79,9 @@ function ParticleSettlement.new(combatState, battleConfig)
     end
 
     -- 目标位置（P0 使用估算值，P1 由 CharacterPanel/EnemyPanel 提供精确坐标）
-    -- 获取屏幕尺寸估算左右栏中心
-    local sw = graphics:GetWidth() / graphics:GetDPR()
-    local sh = graphics:GetHeight() / graphics:GetDPR()
+    -- 使用 UI 设计坐标系
+    local sw = UI.GetWidth()
+    local sh = UI.GetHeight()
     self.targetPositions_ = {
         player_portrait = { x = sw * 0.09, y = sh * 0.4 },   -- 左栏中部
         player_shield   = { x = sw * 0.09, y = sh * 0.55 },  -- 左栏下部

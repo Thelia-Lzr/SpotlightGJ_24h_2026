@@ -99,7 +99,7 @@ function InitUI()
                 normal = "Fonts/MiSans-Regular.ttf",
             } }
         },
-        scale = UI.Scale.DEFAULT,
+        scale = UI.Scale.DESIGN_RESOLUTION(1280, 720),
     })
 end
 
